@@ -1,0 +1,15 @@
+work/
+.build/
+build/
+dist/
+proto/
+posts/
+docs/notes/
+docs/choose*/
+*.blend
+*.blend1
+.DS_Store
+__pycache__/
+.venv/
+stage.zip
+/stage/
