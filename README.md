@@ -24,10 +24,6 @@ There are also decorations in ten styles, 70 wallpapers and 18 sets of folder ic
 - **The weather changes.** Under "Natural", one round takes about a hundred minutes: snow, thaw, ice, frost, and snow again. Or choose light, medium or heavy snow that never stops and never melts. Depth, wind, and dry or sticky snow are yours to set.
 - **It stays out of the way.** Snow falls behind your windows and never takes a click. The window you are typing in keeps its snow. With "Reduce Motion" on, nothing falls or blows; the snow only gets deeper and thinner.
 
-![The Dock with a small town on it. The icons grow under the pointer and lift their snow](docs/media/town.webp)
-
-Turn on **Winter village** in the snowflake menu to put cottages on your windows and a little town on the Dock. For the town to appear, enable **Dock** under **Placement** and allow Accessibility access. If you use Dock magnification, the icons lift the snow as they grow.
-
 ### Ten looks
 
 ![The same snow in ten looks](docs/media/looks.webp)
