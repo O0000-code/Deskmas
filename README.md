@@ -93,7 +93,7 @@ Off until you switch it on. You can have the quiet outdoors or a fireplace, a mu
 ## Install
 
 1. Download `Deskmas.zip` from [Releases](https://github.com/O0000-code/Deskmas/releases/latest), unzip it and move Deskmas to Applications.
-2. Open it. The app is not notarised by Apple, so macOS stops it the first time. Go to System Settings → Privacy & Security and choose "Open Anyway".
+2. Open Deskmas. The app in the release is signed with Developer ID and notarised by Apple.
 3. It lives in the menu bar.
 
 **Permissions.** Snow on windows needs none: the app reads where windows are, never their titles or contents. Snow and hats on the Dock, and clicking or dragging decorations, need Accessibility. With it the app reads where the Dock is and where the icons in the Dock and on the desktop are, and nothing else. Changing a folder's icon touches none of the files inside.
