@@ -131,24 +131,35 @@ final class Scene {
     func sag(_ d: Bank, _ x: Float) -> Float { let e = min(x, Float(d.rect.width) - x), r = d.radius, k = max(0, min(r, r - e)); return r - (r * r - k * k).squareRoot() + 0.4 }
     private func newBank(_ id: Int, _ r: CGRect) -> Bank { let b = Bank(id, r, radius: id == Bank.dock ? 24 : 18, limit: pref.depth.limit); b.looked = now; b.at = clock; return b }
 
-    private func dockMoves() {
+    // State lives only on this screen, never on a shared window bank.
+    private var contact = DockContact()
+
+    private func dockMoves(_ dt: Float) {
         let m = hand, near = dock.map { let r = $0.now; return Double(m.x) > r.minX - frame.minX - 60 && Double(m.x) < r.maxX - frame.minX + 60 && Double(m.y) > r.minY - frame.minY - 70 } ?? false
         let d = pref.onDock ? (pretend.map { $0.dock } ?? Desk.dock(near: near || dock?.calm == false)).flatMap { frame.intersects($0.now) && $0.now.maxY <= frame.maxY + 6 && $0.now.maxY > frame.maxY - 60 ? $0 : nil } : nil        // a hidden Dock lies below its display: on top of another one, if there is one
-        guard let d else { if let b = banks[Bank.dock] { release(shelf(b), .zero); drop(Bank.dock) }; dock = nil; return }
-        guard let b = banks[Bank.dock] else { let old = Scene.stored.removeValue(forKey: Bank.dock)?.bank; banks[Bank.dock] = old.flatMap { abs($0.rect.width - d.rest.width) < 3 ? $0 : nil } ?? newBank(Bank.dock, d.rest); dock = d; return }
+        guard let d else { contact = DockContact(); if let b = banks[Bank.dock] { release(shelf(b), .zero); drop(Bank.dock) }; dock = nil; return }
+        guard let b = banks[Bank.dock] else {
+            let old = Scene.stored.removeValue(forKey: Bank.dock)?.bank
+            let bank = old.flatMap { abs($0.rect.width - d.rest.width) < 3 ? $0 : nil } ?? newBank(Bank.dock, d.rest)
+            banks[Bank.dock] = bank; dock = d
+            contact.align(shelf(bank), now)
+            return
+        }
         if abs(b.rect.width - d.rest.width) >= 3 {
             widen(b, d.rest)
             // After a change in icon count, lay out the street for the new width.
             if pref.village { b.stands = nil }
         } else { b.rect.origin = d.rest.origin }
-        if d == dock { return }
-        // Icons grow and shrink under the snow. A sudden rise throws some of it off, and where neighbours stand at different heights it cracks.
-        dock = d; let l = shelf(b), n = b.base.count, caps = d.caps; var before = b.base[0], last: Float = 0
-        for i in 0..<n { let y = Float(d.lift(Double(l.x(i)) + frame.minX, caps)), was = b.base[i], v = y - was; b.base[i] = y
-            if i > 0 { let bend = abs((y - last) - (was - before)); if bend > 0.04 { let k = exp(-0.9 * bend); b.bond[i] *= k; b.bond[i - 1] *= k } }          // bending breaks what had knitted together
-            before = was; last = y
-            if v > 2.2, b.h[i] > 1, rnd(0, 1) < 0.012 { let a = b.scoop(i, rnd(0.6, 1.9), Int.random(in: 3...6)); puff([l.x(i), l.o.y - y - b.h[i]], [rnd(-20, 20), -rnd(40, 60 + v * 14)], 1.1, area: a) }
-            else if v < -2.2, b.h[i] > 1, rnd(0, 1) < 0.02 { puff([l.x(i), l.o.y - y - b.h[i]], [rnd(-26, 26), -rnd(10, 40)], 0.7, area: 0) } }
+        let changed = d != dock
+        guard changed || contact.moving else { return }
+        let reset = dock?.rest != d.rest || dock?.slots != d.slots || now - lastStep > 0.20
+        dock = d
+        let l = shelf(b)
+        if reset || calmed || dt <= 0 {
+            contact.align(l, now)
+        } else if let detached = contact.update(l, changed: changed, now: now, dt: dt) {
+            shedDock(l, detached)
+        }
         b.awake = max(b.awake, 0.05); lastFrontHand = now
     }
 
@@ -156,7 +167,7 @@ final class Scene {
     private static var moved = -9.0
 
     private func poll(_ dt: Float) {
-        if tick % 60 == 1 || dock != nil || pretend != nil { dockMoves() }
+        if tick % 60 == 1 || dock != nil || pretend != nil { dockMoves(dt) }
         // Every frame while something moves, at once after a key (window managers), ten times a second while somebody is at the desk, three times when nobody is: asking costs more than drawing.
         var got: [Win]? = nil
         if let p = pretend { got = p.windows } else if now - max(lastMove, Scene.moved) < 1 || NSEvent.pressedMouseButtons != 0 || opt("hand") != nil { got = Desk.windowsNow(&round, now) } else {
@@ -450,29 +461,58 @@ struct Shelf { let d: Bank, o: V2, w: Float, at: [Float]?; var caps: [DockShape.
         guard let at, at.count > 2 else { return x - o.x }; if x <= at[0] { return x - at[0] }; if x >= at[at.count - 1] { return Float(at.count - 1) * 2 + x - at[at.count - 1] }
         var a = 0, b = at.count - 1; while b - a > 1 { let m = (a + b) / 2; if at[m] <= x { a = m } else { b = m } }; return (Float(a) + (x - at[a]) / max(0.01, at[b] - at[a])) * 2
     }
-    /// Height of the snow surface under x on the screen, or nil if the ledge is not there or a window lies in front of it.
-    func top(_ x: Float) -> (y: Float, column: Int)? { guard x > o.x, x < o.x + w else { return nil }; let c = d.column(local(x)); return d.open[c] ? (o.y - d.top(c), c) : nil }
+    // Only a spreading Dock stretches the two-point material columns. The
+    // collision surface and the single rendered bank use the same Jacobian.
+    func thicknessScale(_ i: Int) -> Float {
+        guard let at, at.count > 1 else { return 1 }
+        let j = min(i, at.count - 2)
+        return 2 / max(1.2, at[j+1] - at[j])
+    }
+    func sample(_ x: Float) -> (Int, Float) {
+        let u = max(0, local(x) / 2), i = min(d.h.count - 2, Int(u))
+        return (i, min(1, u - Float(i)))
+    }
+    func dockTop(_ x: Float) -> Float {
+        let (i, t) = sample(x)
+        func height(_ k: Int) -> Float { d.base[k] + (d.h[k] - d.sink[k]) * thicknessScale(k) }
+        return height(i) * (1 - t) + height(i+1) * t
+    }
+    /// Height of the snow surface under x on the screen.
+    func top(_ x: Float) -> (y: Float, column: Int)? {
+        guard x > o.x, x < o.x + w else { return nil }
+        let c = d.column(local(x))
+        guard d.open[c] else { return nil }
+        return (o.y - (at == nil ? d.top(c) : dockTop(x)), c)
+    }
 
     func draw(into p: inout Drawing, strata: Bool) {
         guard let top = d.h.max(), top > 0.15 else { return }
         if top < 1.6 && length(d.vel) > 40 { return }                         // a mere film would trail behind a fast window as a bright line
-        let first = UInt32(p.columns.count), at0 = p.banks.count, high = at == nil ? d.base.max() ?? 0 : 0, low = min(at == nil ? d.base.min() ?? 0 : 0, -(d.sink.max() ?? 0))
+        let first = UInt32(p.columns.count), high = d.base.max() ?? 0, low = min(at == nil ? d.base.min() ?? 0 : 0, -(d.sink.max() ?? 0))
         p.banks.append(Ledge(origin: o, width: w, radius: d.radius, first: first, count: 0, top: top * 1.35 + 5 + high, seed: d.seed, lean: d.lean, slip: d.slip, low: low))
-        /// k: how much thinner it lies; flat: on level ground; more: how far it reaches down below that.
-        func add(_ i: Int, _ f: Float = 0, _ k: Float = 1, flat: Bool = false, more: Float = 0) {
-            func read(_ i: Int) -> Column { Column(a: [d.h[i] * k, d.lip[i], d.seen[i], (flat ? 0 : d.base[i]) - d.sink[i] * k], b: [d.den[i] / Bank.packed, d.bond[i], d.wet, d.crust[i]]) }
+        /// Any extra depth at the contact is tucked behind the icon.
+        func add(_ i: Int, _ f: Float = 0, more: Float = 0) {
+            let k = thicknessScale(i)
+            func read(_ i: Int) -> Column { let k = thicknessScale(i); return Column(a: [d.h[i] * k, d.lip[i], d.seen[i], d.base[i] - d.sink[i] * k], b: [d.den[i] / Bank.packed, d.bond[i], d.wet, d.crust[i]]) }
             var c = read(i); if f > 0 { let e = read(i + 1); c.a += (e.a - c.a) * f; c.b += (e.b - c.b) * f }; let deep = more * smooth(0.1, 0.8, c.a.x); c.a.x += deep; c.a.w -= deep; p.columns.append(c)
             if strata { var a = SIMD4<Float>(), b = SIMD4<Float>(); for j in 0..<min(8, d.lines.count) { let y = min(d.h[i], d.lines[j][i]) * k + deep; if j < 4 { a[j] = y } else { b[j - 4] = y } }; p.lines.append(a); p.lines.append(b) } }
         if at == nil { for i in d.h.indices { add(i) } } else {
-            // A Dock whose icons have spread out. The snow on the glass stays where it is, a little thinner, and the icons grow up in front of it.
-            func thin(_ i: Int) -> Float { 2 / max(1.2, x(i + 1) - x(i)) }
-            func spot(_ x: Float) -> (Int, Float) { let s = max(0, local(x) / 2), i = min(d.h.count - 2, Int(s)); return (i, min(1, s - Float(i))) }
-            for j in 0...Int(w / 2) { let s = spot(o.x + Float(j) * 2); add(s.0, s.1, thin(s.0), flat: true) }
-            // What an icon has lifted lies on it like snow on a small window: rounded off towards both ends. It reaches down behind the icon, so that never a gap shows between the two.
-            for c in caps { let a = Float(c.from), n = Int((c.to - c.from) / 2) + 1, start = UInt32(p.columns.count), wide = Float(n - 1) * 2; var most: Float = 0
-                for j in 0..<n { let s = spot(a + Float(j) * 2), u = abs(Float(j) / Float(n - 1) * 2 - 1), dome = max(0, 1 - pow(u, 3.2)).squareRoot(); add(s.0, s.1, thin(s.0) * dome, flat: true, more: 6 * dome); most = max(most, p.columns[p.columns.count - 1].a.x) }
-                p.banks.append(Ledge(origin: [a, o.y - Float(c.up)], width: wide, radius: Float(c.round), first: start, count: UInt32(n), top: most * 1.35 + 5, seed: d.seed, lean: 0, slip: 0, low: -6)) }
-            p.banks[at0].count = p.banks.count > at0 + 1 ? p.banks[at0 + 1].first - first : UInt32(p.columns.count) - first; return }
+            // A lifted column leaves its old spot. Extend its underside only
+            // behind the round icon, without changing the height of the crest.
+            let n = Int(w / 2) + 1
+            for j in 0..<n {
+                let u = o.x + Float(j) * 2, (i, t) = sample(u)
+                let y = d.base[i] * (1 - t) + d.base[i+1] * t
+                var overlap: Float = 0
+                if y > 0 {
+                    let c = contactAt(u)
+                    if c.height > 0 && y-c.height < 4 {
+                        overlap = min(y, max(0, y-c.height) + 1 + 3 * abs(c.slope) / sqrt(1+c.slope*c.slope))
+                    }
+                }
+                add(i, t, more: overlap)
+            }
+        }
         p.banks[p.banks.count - 1].count = UInt32(p.columns.count) - first
     }
 }

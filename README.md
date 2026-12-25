@@ -21,6 +21,7 @@ There are also decorations in ten styles, 70 wallpapers and 18 sets of folder ic
 
 - **You can push it.** The pointer heaps snow up in front of it and leaves a groove that new snow fills in. Press from above and you get a dent. Sweep fast and powder flies.
 - **Windows catch falling snow.** Stack a few and shake them one at a time to pass the snow down to the Dock.
+- **Dock icons lift the snow above them.** Move slowly and the snow settles around the rounded edges. Sweep across the Dock to send loose powder and clumps into the air.
 - **The weather changes.** Under "Natural", one round takes about a hundred minutes: snow, thaw, ice, frost, and snow again. Or choose light, medium or heavy snow that never stops and never melts. Depth, wind, and dry or sticky snow are yours to set.
 - **It stays out of the way.** Snow falls behind your windows and never takes a click. The window you are typing in keeps its snow. With "Reduce Motion" on, nothing falls or blows; the snow only gets deeper and thinner.
 
@@ -108,7 +109,7 @@ You need Xcode 16 or later. Clone the repository, download `media.zip` (the wall
 
 ```sh
 sh scripts/build.sh              # makes dist/Deskmas.app
-sh tests/run.sh                  # snow: 224 checks, no screen needed
+sh tests/run.sh                  # snow: 302 checks, no screen needed
 sh tests/decor.sh check          # decorations
 sh tests/walls.sh                # wallpapers
 bash tests/folders.sh              # folder icons, on throw-away folders only

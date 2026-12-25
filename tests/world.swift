@@ -67,6 +67,7 @@ import simd
     static func main() {
         Settings.shared.snowing = true; Settings.shared.onDock = true; Settings.shared.onWindows = true; Settings.shared.pointer = true; Settings.shared.breeze = .light; Settings.shared.amount = .natural; Settings.shared.depth = .middle
         let part = opt("part") ?? "all"; func want(_ s: String) -> Bool { part == "all" || part == s }
+        if want("dock") { dockContact() }
         if want("closing") { closing() }
         if want("shore") { shore() }; if want("sky") { sky() }; if want("life") { life() }; if want("snowfall") { snowfall() }; if want("depths") { depths() }; if want("hurried") { hurried() }; if want("things") { things() }; if want("dragged") { dragged() }; if want("wild") { wild() }; if want("displays") { displays() }; if want("seams") { seams() }; if want("returns") { returns() }
         exit(bad == 0 ? 0 : 1)
@@ -269,11 +270,25 @@ import simd
         func point(_ x: Double, _ k: Double) { r.p.dock = dock(x, k); r.p.hand = [Float(x), 770] }
         r.go(0.3) { point(500, min(1, $0 * 4)) }; r.go(0.5); let up = r.s.banks[Bank.dock]!.base.max()!; r.go(3) { point(500 + 70 * $0, 1) }; r.go(0.6); let held = r.s.banks[Bank.dock]!.h; r.go(8); let after = r.s.banks[Bank.dock]!.h
         check("Dock: the snow rides up on the icon", up > 12, f("%.0f points", up)); check("Dock: while the pointer rests, the snow rests", zip(held, after).map { abs($0 - $1) }.max()! < 1.6, f("%.2f points at most", zip(held, after).map { abs($0 - $1) }.max()!))
-        // What is drawn: every icon that stands out carries its own snow, as wide as its picture and reaching down behind it; the rest stays on the glass. Never a strip of the desktop between the two.
-        var gap: Float = -9, off: Float = 0, seen = 0, bald = 0; for k in 0..<12 { r.go(0.1) { _ in point(500 + 19 * Double(k), 1) }; let d = r.s.banks[Bank.dock]!, p = r.s.pictures([r.s.shelf(d)]).under, y = Float(r.p.dock!.now.minY)
-            for (i, b) in p.banks.enumerated() { for c in p.columns[Int(b.first)..<Int(b.first + b.count)] where c.a.x > 1 { seen += 1; gap = max(gap, c.a.w) }; if i == 0 { off = max(off, abs(b.origin.y - y)) } }
-            for i in r.p.dock!.items where i.width > 74 { let w = Float(i.width) * 0.8, b = p.banks.dropFirst().min { abs($0.origin.x + $0.width / 2 - Float(i.midX)) < abs($1.origin.x + $1.width / 2 - Float(i.midX)) }; if b.map({ abs($0.origin.x + $0.width / 2 - Float(i.midX)) > 2 || abs($0.width - w) > 3 || $0.origin.y > y - 3 }) ?? true { bald += 1 } } }
-        check("Dock: no gap between the icons and their snow", seen > 2000 && gap < 0.3 && off < 0.01 && bald == 0, f("%.1f points at most, %d icons without a cap", gap, bald))
+        // One support and one set of columns. A clean slot may stay clean.
+        var mismatch: Float = 0, seen = 0, one = true, riding = false
+        for k in 0..<12 {
+            r.go(0.1) { _ in point(500 + 19 * Double(k), 1) }
+            let d = r.s.banks[Bank.dock]!, l = r.s.shelf(d)
+            let p = r.s.pictures([l]).under
+            one = one && p.banks.count == 1 && p.columns.count == Int(l.w/2)+1
+            for (j,c) in p.columns.enumerated() {
+                let x = l.o.x + Float(j*2)
+                guard let top = l.top(x) else { continue }
+                mismatch = max(mismatch, abs(l.o.y-top.y-c.a.w-c.a.x))
+                if c.a.x > 1 {
+                    seen += 1
+                    let support = l.contactAt(x).height
+                    if support > 5 && c.a.w <= support+0.3 && c.a.w+c.a.x > support { riding = true }
+                }
+            }
+        }
+        check("Dock: one snow profile and one contact surface", one && seen>2000 && riding && mismatch<0.01, f("%.4f points", mismatch))
         r.go(0.3) { point(710, max(0, 1 - $0 * 4)) }; r.p.dock = dock(0, 0); r.p.hand = [-99, -99]; r.go(2); let b = r.s.banks[Bank.dock]!
         let teeth = (1..<(b.h.count - 1)).filter { max(min(b.h[$0] - b.h[$0 - 1], b.h[$0] - b.h[$0 + 1]), min(b.h[$0 - 1] - b.h[$0], b.h[$0 + 1] - b.h[$0])) > 0.45 }.count
         check("Dock: no saw teeth in the snow", teeth <= 2, "\(teeth) of \(b.h.count) columns stand or lie alone")

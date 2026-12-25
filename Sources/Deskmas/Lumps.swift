@@ -5,6 +5,26 @@ import simd
 /// Only the grains carry mass. The surface travels with them until they come apart.
 private final class SnowSurface {
     let ledge: Ledge, columns: [Column], lines: [SIMD4<Float>]
+    // The upper part of just the columns that have lost contact. It uses the
+    // same material seed, screen origin and layers as the attached bank.
+    init?(_ shelf: Shelf, detached: [DockContact.Break]) {
+        var p = Drawing()
+        shelf.draw(into: &p, strata: true)
+        guard let ledge = p.banks.first else { return nil }
+        self.ledge = ledge
+        for j in p.columns.indices {
+            let x = shelf.o.x + Float(j)*2
+            let (i,f) = shelf.sample(x)
+            let a = detached[i].depth * shelf.thicknessScale(i)
+            let b = detached[i+1].depth * shelf.thicknessScale(i+1)
+            var c = p.columns[j]
+            let keep = max(0, c.a.x - (a + f * (b-a)))
+            c.a.x -= keep; c.a.w += keep + detached[i].offset*(1-f) + detached[i+1].offset*f; c.a.y = 0
+            p.columns[j] = c
+            for q in 2*j...2*j+1 { p.lines[q] = simd_max(.zero, p.lines[q] - keep) }
+        }
+        columns = p.columns; lines = p.lines
+    }
     init?(_ shelf: Shelf) {
         var p = Drawing()
         shelf.draw(into: &p, strata: true)
@@ -71,13 +91,13 @@ extension Scene {
             }
         }
     }
-    private func launch(_ L: inout Lump, _ o: V2, _ v: V2, surface: SnowSurface? = nil, span: V2 = .zero) {
+    private func launch(_ L: inout Lump, _ o: V2, _ v: V2, surface: SnowSurface? = nil, span: V2 = .zero, lifetime: Float? = nil) {
         guard !L.grains.isEmpty else { return }
         L.p = o + L.centre(); L.w = rnd(-3.2, 3.2); L.crack = rnd(0.04, 0.55); L.loose = pref.feel.fine * 9
         if let surface {
             // Let some pieces lead by a fraction of a frame, without leaving any of them suspended.
             L.v = v + [rnd(-8, 8), rnd(-10, 30)]
-            L.slice = Slice(surface: surface, span: span, pivot: L.p - surface.ledge.origin, lifetime: rnd(0.12, 0.18))
+            L.slice = Slice(surface: surface, span: span, pivot: L.p - surface.ledge.origin, lifetime: lifetime ?? rnd(0.12, 0.18))
         } else { L.v = v + [rnd(-14, 14), rnd(-16, 6)] }
         if lumps.count < 400 { lumps.append(L) } else { for g in L.grains { puff(L.p + g.o, L.v, g.r, area: g.r * g.r * 2.4 * L.load) } }
     }
@@ -135,7 +155,7 @@ extension Scene {
             if let l = ledges.first(where: { $0.d.id == L.skip }), L.p.y < l.o.y - 60 { L.skip = 0 }          // thrown high up it may come down where it was, otherwise it falls past its own ledge
             for l in ledges where l.d.id != L.skip {
                 guard L.p.x > l.o.x - 4, L.p.x < l.o.x + l.w + 4 else { continue }
-                let x = l.local(L.p.x), c = l.d.column(x), top = l.o.y - l.d.base[c] - l.d.h[c] - L.r * 0.4
+                let x = l.local(L.p.x), c = l.d.column(x), top = l.o.y - (l.at == nil ? l.d.base[c] + l.d.h[c] : l.dockTop(L.p.x)) - L.r * 0.4
                 guard l.d.open[c], y0 <= top + 2, L.p.y > top else { continue }
                 let S = min(1, length(L.v) / 700)
                 for g in L.grains { let q = turned(g.o, L.a), a = g.r * g.r * 2.4 * L.load
@@ -192,5 +212,55 @@ extension Scene {
         for r in rests { guard r.bank != Bank.dock, let d = banks[r.bank] else { continue }; let o = place(d) + ahead(d), c = d.column(r.x); if d.h[c] < 0.4 || abs(d.u[c]) > 4 || d.seen[c] < 0.5 { continue }      // just landed: still a flake, soon part of the snow
             var s = r.spot; s.p = [o.x + r.x, o.y - d.h[c] + sag(d, r.x) * 0.6]; s.e = .zero; s.alpha = max(0, 1 - r.age / 1.6) * 0.9; s.tone = 1; B.append(s) }
         p.flakes += B
+    }
+}
+
+extension Scene {
+    /// Partition only the loosened strip. A coherent fragment gets the
+    /// original surface while fine, shallow snow goes straight to powder.
+    func shedDock(_ l: Shelf, _ outgoing: [DockContact.Break]) {
+        let b = l.d
+        let copy = outgoing.contains(where: { $0.depth > 1.6 }) ? SnowSurface(l, detached: outgoing) : nil
+        var i = 0
+        while i < outgoing.count {
+            guard outgoing[i].depth > 0 else { i += 1; continue }
+            let begin = i, bond = b.bond[i], size = 1.35 - pref.feel.fine
+            let available = outgoing[i].depth * l.thicknessScale(i)
+            let span = min(1.1 + 1.1*available, 2.5 + 6*bond)
+            let width = 2 + Int(span * size * rnd(0.25,1))
+            var mass: Float = 0, v = V2.zero
+            var L = Lump()
+            while i < min(outgoing.count, begin + width), outgoing[i].depth > 0,
+                  i == begin || dot(outgoing[i].velocity, outgoing[begin].velocity) >= 0 {
+                let h = outgoing[i].depth, scale = l.thicknessScale(i)
+                let y = l.o.y - b.base[i] - (b.h[i] - b.sink[i])*scale - outgoing[i].offset
+                let weight = h*b.den[i]
+                let rows = max(1, Int(ceil(h*scale/2.8)))
+                for j in 0..<rows {
+                    let z = (Float(j)+0.5)/Float(rows)
+                    let p = V2(l.x(i) + rnd(-1.0,1.0), y + z*h*scale + rnd(-0.87,0.87))
+                    L.grains.append(Grain(o:p, r:min(2.1, max(0.42, h*scale*0.55))*rnd(0.75,1.1), tone:1-z*0.6))
+                }
+                mass += weight; v += outgoing[i].velocity*weight
+                i += 1
+            }
+            guard mass > 0 else { continue }
+            v /= mass
+            let solid = i-begin > 1 && mass*2/Bank.fresh > 7 && rnd(0,1) < (1-pref.feel.fine)*(0.94+bond)
+            let area = b.clear(begin..<i) { k in max(0,b.h[k]-outgoing[k].depth) }
+            if solid {
+                L.load = area/L.grains.reduce(Float(0)) { $0+$1.r*$1.r*2.4 }
+                let a = (l.x(begin-1)+l.x(begin))*0.5-l.o.x
+                let e = (l.x(i-1)+l.x(i))*0.5-l.o.x
+                let thick = (e-a) < 3.0 * available && available > 1.6
+                launch(&L,.zero,v,surface:thick ? copy : nil,span:[a,e],lifetime:rnd(0.065,0.115))
+            } else {
+                let weight = L.grains.reduce(Float(0)) { $0+$1.r*$1.r }
+                for g in L.grains {
+                    let flight = v * rnd(0.52,1.2) + V2(rnd(-42,42),rnd(-26,16))
+                    puff(g.o,flight,g.r,area:area*g.r*g.r/weight)
+                }
+            }
+        }
     }
 }
