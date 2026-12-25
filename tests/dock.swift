@@ -72,6 +72,15 @@ private struct Path {
     }
 }
 
+/// Metal applies the corner after receiving the untrimmed material columns.
+/// Evaluate its cross-section independently, including the uncovered end.
+func renderedDockHeight(_ column: Column, inset: Float, radius: Float) -> Float {
+    let distance = max(0, radius - inset)
+    let drop = radius - sqrt(max(0, radius * radius - distance * distance))
+    let end = 1 - min(1, max(0, (inset - 0.12 * radius) / (0.58 * radius)))
+    return column.a.w - drop + column.a.x * (1 - end * end * end)
+}
+
 private struct DockFixture { let scene: Scene; let input: Pretend; let bank: Bank }
 
 private func makeScene(_ trial: Trial, fps: Int = 60) -> DockFixture {
@@ -163,9 +172,119 @@ extension World {
         expect(geometry(77).caps.isEmpty, "no contact while the visible icon is below the glass")
     }
 
+    private static func edgeBank() -> Bank {
+        Bank(Bank.dock, CGRect(x: 40, y: 60, width: 320, height: 70), radius: 24, limit: 32)
+    }
+
+    private static func checkEdgeSpills() {
+        var misplaced = 0, lifted = 0
+        var error: Float = 0
+        for side in [-1, 1] {
+            // Only one exposed, windy patch. The last 10 points of glass are bare.
+            let first = side < 0 ? 5 : 150
+            for _ in 0 ..< 80 {
+                let snow = edgeBank()
+                snow.h.replaceSubrange(first ..< first + 5, with: repeatElement(8, count: 5))
+                let start = snow.area
+                var lost: Float = 0
+                for _ in 0 ..< 2 {
+                    let spills = snow.step(1 / 30, -5) { pos in
+                        pos == Float(2 * first) ? 240 * Float(side) : 0
+                    }
+                    for spill in spills {
+                        lost += spill.area
+                        lifted += 1
+                        if !(first ..< first + 5).contains(snow.column(spill.x)) { misplaced += 1 }
+                    }
+                }
+                error = max(error, abs(start - snow.area - lost))
+            }
+        }
+        expect(lifted > 20 && misplaced == 0, "wind lifts at the eroded patch on both ends, including a bare tip")
+        expect(error < 0.001, "wind on the Dock accounts for every grain")
+
+        // A little snow moves over one end, too little to break off yet.
+        // A gust over a different, frozen patch cannot release it as powder.
+        let pending = edgeBank()
+        pending.h[160] = 8
+        pending.u[160] = 65
+        _ = pending.step(1 / 60, -5) { _ in 0 }
+        let held = pending.area - pending.h.reduce(0, +) * 2
+        pending.awake = 0
+        pending.h[40] = 5
+        pending.crust[40] = 1
+        let gust = pending.step(1 / 60, -5) { $0 == 80 ? 200 : 0 }
+        expect(held > 2.4 && gust.isEmpty, "wind cannot empty the reserve from a side slide")
+    }
+
+    private static func checkCurvedEnds() {
+        let scene = makeScene(Trial("edges", 0, .mixed, 1, "hold")).scene
+        let snow = edgeBank()
+        var seated = true
+        for width: Float in [320, 480] {
+            let scale = width / 320
+            let positions = snow.h.indices.map { 40 + Float($0 * 2) * scale }
+            let shelf = Shelf(d: snow, o: [40, 60], w: width, at: width == 320 ? nil : positions)
+            for depth: Float in [2, 9, 25] {
+                snow.h = Array(repeating: depth, count: snow.h.count)
+                for index in [3, 157] {
+                    // Independent reference at 6 or 9 points in from a 24 pt curved end.
+                    let surface = scale == 1 ? 68.1255 - depth * 0.53296 : 65.2650 - depth / scale * 0.82406
+                    let pos = positions[index]
+                    let packet = Spill(x: Float(index * 2), area: 4, vel: [48, 10], blown: true)
+                    scene.dust.removeAll()
+                    scene.spill(packet, shelf)
+                    let near = scene.dust.allSatisfy { abs($0.p.x - pos) < 0.6 && abs($0.p.y - surface) < 0.6 }
+                    seated = seated && !scene.dust.isEmpty && near
+                        && abs((shelf.top(pos)?.y ?? -999) - surface) < 0.5
+                }
+            }
+        }
+        expect(seated, "particles and collisions meet the curved snow surface before and during magnification")
+
+        scene.dust.removeAll()
+        let exit = Spill(x: 322, area: 6, vel: [50, 0])
+        let shelf = Shelf(d: snow, o: [40, 60], w: 320, at: nil)
+        scene.spill(exit, shelf)
+        let grains = scene.dust.filter { $0.area > 0 }
+        expect(!grains.isEmpty && grains.allSatisfy { grain in
+            let inset = 360 - grain.p.x
+            return inset > 2.88 && inset <= 24 && abs(grain.p.y - (shelf.top(grain.p.x)?.y ?? 0)) < 0.5
+        }, "a side slide parts at the last visible snow on the arc")
+        scene.dust.removeAll()
+        snow.h.replaceSubrange(150 ... 160, with: repeatElement(0, count: 11))
+        let gone = scene.below
+        scene.spill(exit, shelf)
+        expect(scene.dust.isEmpty && scene.below - gone == exit.area, "no visible plume jumps across an empty corner")
+    }
+
+    private static func checkTakeoff() {
+        var launched = 0, floating = 0
+        for frequency in [30, 60, 120] {
+            let trial = makeScene(Trial("gust", 12, .powder, 1, "rise"), fps: frequency)
+            let desk = trial.scene, source = trial.bank
+            let ledge = desk.shelf(source)
+            let step = 1.0 / Float(frequency)
+            for frame in 1 ... 18 {
+                desk.dust.removeAll()
+                desk.air.push([ledge.o.x + ledge.w - 16, ledge.o.y - 12], [240, 0], radius: 64, 1)
+                desk.step(step, 1000 + Double(step) * Double(frame))
+                for grain in desk.dust where grain.area > 0 {
+                    launched += 1
+                    let height = ledge.top(grain.p.x)?.y ?? -999
+                    if abs(grain.p.y - height) > 0.5 { floating += 1 }
+                }
+            }
+        }
+        expect(launched > 0 && floating == 0, "the first displayed frame still touches snow at 30, 60 and 120 Hz")
+    }
+
     static func dockContact() {
-        checkIconEdges()
         precondition(opt("store") != nil)
+        checkEdgeSpills()
+        checkCurvedEnds()
+        checkTakeoff()
+        checkIconEdges()
         for frequency in [30, 60, 120] {
             for trial in Trial.samples + [
                 Trial("empty", 0, .powder, 2.1, "fast"),
@@ -216,7 +335,9 @@ extension World {
                 for (column, value) in pic.under.columns.enumerated() {
                     let position = shelf.o.x + Float(column) * 2
                     guard let top = shelf.top(position) else { continue }
-                    heightError = max(heightError, abs(shelf.o.y - top.y - value.a.x - value.a.w))
+                    let inset = min(position - shelf.o.x, shelf.o.x + shelf.w - position)
+                    let height = renderedDockHeight(value, inset: inset, radius: bank.radius)
+                    heightError = max(heightError, abs(shelf.o.y - top.y - height))
                     if shelf.contactAt(position).height > 2, value.a.x > 1 {
                         samples += 1
                         if value.a.w <= shelf.contactAt(position).height + 0.4 { covered += 1 }

@@ -52,14 +52,48 @@ extension Bank {
                 out.append(Spill(x: Float(j) * 2, area: take(j, w, hang * rnd(0.7, 1)), vel: [rnd(-9, 9) + vel.x, -rnd(4, 30)], lip: true, size: [Float(w) * 3, hang], low: hang * 0.6)) }
             for _ in 0..<times(dt * Float(b - a + 1) * (over ? 0.9 : 0.3 + 0.7 * Bank.fine)) { let j = Int.random(in: a...b), hang = sink[j]; guard open[j], hang > 0.3 else { continue }
                 out.append(Spill(x: Float(j) * 2 + rnd(-3, 3), area: take(j, 2, min(hang, rnd(0.2, 0.9))), vel: [rnd(-12, 12) + vel.x, -rnd(0, 24)], lip: true, low: hang)) }
-            if over { var left: Float = 0; for i in a...b { let g = min(h[i], sink[i] * min(1, dt * 1.6)); crumbs += g * den[i] / Bank.fresh * 2; h[i] -= g; sink[i] -= g; left = max(left, sink[i]) }
-                if left < 0.25 { for i in a...b { let g = min(h[i], sink[i]); crumbs += g * den[i] / Bank.fresh * 2; h[i] -= g; sink[i] = 0 }; slides[k].time = -1 }
-                if crumbs > 3 { let j = Int.random(in: a...b); if open[j] { out.append(Spill(x: Float(j) * 2, area: crumbs, vel: [vel.x, 0], lip: true, low: sink[j])); crumbs = 0 } } }
+            if over, finishFront(a...b, dt, &out) { slides[k].time = -1 }
             if b - a > 4 { for _ in 0..<2 { var p = sink[a]; for i in (a + 1)..<b { let c = sink[i]; sink[i] = min(max(0, h[i]), c + 0.2 * ((p + sink[i + 1]) / 2 - c)); p = c } } }          // the rim that hangs out is soft and has no points
             stir(a, b)
         }
         slides.removeAll { $0.time < 0 }; if slides.isEmpty { for i in 0..<n { glide[i] = 0 } }
     }
+    /// Pick the last crumbs' origin in proportion to what each visible
+    /// column actually shed. A dry interval cannot win this sample.
+    private func finishFront(_ range: ClosedRange<Int>, _ interval: Float, _ out: inout [Spill]) -> Bool {
+        var left: Float = 0, visible: Float = 0
+        var source: Int?, drop: Float = 0
+        func shed(_ column: Int, _ fraction: Float) {
+            let depth = min(h[column], sink[column] * fraction)
+            guard depth > 0 else { return }
+            let mass = depth * den[column] / Bank.fresh * 2
+            if open[column], seen[column] > 0.5 {
+                visible += mass
+                if rnd(0, visible) <= mass {
+                    source = column
+                    drop = sink[column]
+                }
+            }
+            crumbs += mass
+            h[column] -= depth
+            sink[column] -= depth
+        }
+        for column in range {
+            shed(column, min(1, interval * 1.6))
+            left = max(left, sink[column])
+        }
+        if left < 0.25 {
+            for column in range {
+                shed(column, 1)
+            }
+        }
+        if let source, crumbs > 3 {
+            out.append(Spill(x: Float(source * 2), area: crumbs, vel: [vel.x, 0], lip: true, low: drop))
+            crumbs = 0
+        }
+        return left < 0.25
+    }
+
     private func times(_ x: Float) -> Int { Int(x) + (rnd(0, 1) < x - x.rounded(.down) ? 1 : 0) }
     /// A rounded bite of what hangs over the edge, or, where nothing hangs, off the top. Returns it as fresh snow.
     private func take(_ c: Int, _ w: Int, _ deep: Float) -> Float {

@@ -218,6 +218,17 @@ final class Bank {
     /// Move v points of snow from i to j (or back, when v is negative).
     @inline(__always) private func trade(_ i: Int, _ j: Int, _ v: Float) { if v > 0 { let g = min(v, h[i]); h[i] -= g; put(j, g, den[i], bond[i] * 0.5) } else if v < 0 { let g = min(-v, h[j]); h[j] -= g; put(i, g, den[j], bond[j] * 0.5) } }
 
+    /// A gust leaves from its donor. Sample whole grains without storing
+    /// fractions at the tip. Unsent snow stays here and mean erosion is unchanged.
+    private func blowOff(_ source: Int, _ lifted: Float, _ weight: Float, _ speed: Float, _ out: inout [Spill]) {
+        guard lifted > 0 else { return }
+        let grain = min(h[source], max(lifted, rnd(0.5, 1.3) / weight))
+        guard rnd(0, grain) <= lifted else { return }
+        h[source] -= grain
+        let velocity = V2(speed * 1.3 + vel.x, rnd(4, 40))
+        out.append(Spill(x: Float(source * 2), area: grain * weight, vel: velocity, blown: true))
+    }
+
     /// Wind lifts loose grains and carries them along in patches, the way a gust runs over a field: the surface moves in long low waves, and past the end the grains float off.
     /// Snow that has knitted together stays, and what is soaked or frozen stays in any wind. Behind another window there is none.
     /// What stands proud gives more, and a hollow lies out of the wind and fills; without that, level snow would pile itself up into a row of even waves.
@@ -230,10 +241,23 @@ final class Bank {
             let e = min(h[x] * 0.2, much / (1 + much / 7) * bare * dt * 0.9), j = x + s * Int.random(in: 4...16), end = s > 0 ? 1 : 0
             // A strong wind carries some of it off as a veil of powder close above the snow.
             let up = smooth(60, 150, a) * 0.26, shut = !open[end * (n - 1)]; var from = -1                        // from: a place in the open that has given some
-            for i in 0...4 where x + i < n && open[x + i] { var y = min(e, h[x + i]) * (1 - smooth(0.3, 0.8, max(wet, crust[x + i]))); h[x + i] -= y; veil += y * up * 2 * den[x + i] / Bank.fresh; if y * up > 0 { from = x + i }; y *= 1 - up; if shut || j + i >= 0 && j + i < n { put(max(0, min(n - 1, j + i)), y, den[x + i], 0.1) } else { over[end] += y * 2 * den[x + i] / Bank.fresh } }
+            for offset in 0...4 where x + offset < n && open[x + offset] {
+                let source = x + offset, target = j + offset
+                let lifted = min(e, h[source]) * (1 - smooth(0.3, 0.8, max(wet, crust[source])))
+                let escapes = !shut && !h.indices.contains(target)
+                let weight = 2 * den[source] / Bank.fresh
+                if escapes {
+                    blowOff(source, lifted, weight, w, &out)
+                    continue
+                }
+                h[source] -= lifted
+                veil += lifted * up * weight
+                if lifted * up > 0 { from = source }
+                let carried = lifted * (1 - up)
+                put(max(0, min(n - 1, target)), carried, den[source], 0.1)
+            }
             cut = true; touch(min(x, j) - 2, max(x, j) + 6)
             if from >= 0, veil > .random(in: 0.2...0.9) { out.append(Spill(x: Float(from) * 2, area: veil, vel: [w * 0.7 + vel.x, rnd(6, 54)], blown: true)); veil = 0 }
-            if over[end] > .random(in: 0.5...2.4) { out.append(Spill(x: s > 0 ? Float(n) * 2 - 2 : -1, area: over[end], vel: [w * 1.3 + vel.x, rnd(4, 40)], blown: true)); over[end] = 0 }
         }
     }
 
@@ -272,6 +296,11 @@ extension Bank {
     func pit(_ c: Int) { for (d, w) in [(-1, 0.5), (0, 1), (1, 0.5)] as [(Int, Float)] { let i = c + d; if h.indices.contains(i) { squeeze(i, 0.7 * w) } } }
     /// Hours went by unseen.
     func sleep(fallen: Float, thaw: Float) {
+        // Weather advances while asleep, but no pre-sleep impulse survives
+        // to push the settled (or newly fallen) snow over the edge.
+        level()
+        jolt = 0
+        for index in u.indices { u[index] = 0 }
         let n = h.count; for i in h.indices { h[i] = max(0, h[i] - thaw); if h[i] < 0.05 { crust[i] = 0 } }; if !h.contains(where: { $0 > 0.05 }) { wet = 0 }          // new snow does not inherit the water of snow that has gone
         if fallen > 0 {                                                               // hollows have filled more than crests, and no more has come than fell
             let share = h.indices.map { i -> Float in let near = (h[max(0, i - 12)] + h[max(0, i - 6)] + h[min(n - 1, i + 6)] + h[min(n - 1, i + 12)]) / 4; return max(0.3, 1 + (near - h[i]) / (fallen + 1)) * Float(0.85 + 0.15 * noise(Double(i) / 40, id &+ 5)) * shelter[i] }

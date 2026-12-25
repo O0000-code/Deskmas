@@ -68,6 +68,7 @@ import simd
         Settings.shared.snowing = true; Settings.shared.onDock = true; Settings.shared.onWindows = true; Settings.shared.pointer = true; Settings.shared.breeze = .light; Settings.shared.amount = .natural; Settings.shared.depth = .middle
         let part = opt("part") ?? "all"; func want(_ s: String) -> Bool { part == "all" || part == s }
         if want("dock") { dockContact() }
+        if want("edges") { edgeSpills() }
         if want("closing") { closing() }
         if want("shore") { shore() }; if want("sky") { sky() }; if want("life") { life() }; if want("snowfall") { snowfall() }; if want("depths") { depths() }; if want("hurried") { hurried() }; if want("things") { things() }; if want("dragged") { dragged() }; if want("wild") { wild() }; if want("displays") { displays() }; if want("seams") { seams() }; if want("returns") { returns() }
         exit(bad == 0 ? 0 : 1)
@@ -280,7 +281,9 @@ import simd
             for (j,c) in p.columns.enumerated() {
                 let x = l.o.x + Float(j*2)
                 guard let top = l.top(x) else { continue }
-                mismatch = max(mismatch, abs(l.o.y-top.y-c.a.w-c.a.x))
+                let inset = min(x - l.o.x, l.o.x + l.w - x)
+                let height = renderedDockHeight(c, inset: inset, radius: d.radius)
+                mismatch = max(mismatch, abs(l.o.y - top.y - height))
                 if c.a.x > 1 {
                     seen += 1
                     let support = l.contactAt(x).height

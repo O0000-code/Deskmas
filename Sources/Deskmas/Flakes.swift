@@ -42,10 +42,20 @@ extension Scene {
                 g.v += (want - g.v) * (k / (1 + k / 2 + k * k / 12)) }
             g.p += g.v * dt; g.tilt += dt * g.spin * (0.6 + 0.5 * cowave(g.phase)); g.turn += dt * g.spin * 0.12
             var done = g.p.y > H + 14 + g.size
-            if g.lands, g.p.x >= 0, g.p.x <= W { for l in ledges where g.p.y > l.o.y - 60 && y0 < l.o.y + 2 { guard let s = l.top(g.p.x), y0 <= s.y + 1, g.p.y > s.y, g.p.y < s.y + 40 else { continue }
-                l.d.land(Float(s.column) * 2, 1.15 * g.size); if rests.count < 900 { rests.append(Rest(bank: l.d.id, x: Float(s.column) * 2, spot: spot(g))) }
-                // It snows behind the windows too, unseen: what falls there comes out below them, on the next window or on the Dock. Otherwise the Dock would lie dry under a large window for ever.
-                done = l.d.id == Bank.dock || pref.inFront; break } }
+            if g.lands, g.p.x >= 0, g.p.x <= W {
+                for ledge in ledges where g.p.y > ledge.o.y - 60 {
+                    // A flake can still be above the rounded glass below the flat ledge.
+                    let bottom = ledge.o.y + max(2, ledge.d.radius)
+                    guard y0 < bottom, let hit = ledge.top(g.p.x), y0 <= hit.y + 1,
+                          g.p.y > hit.y, g.p.y < hit.y + 40 else { continue }
+                    let position = Float(hit.column) * 2
+                    ledge.d.land(position, 1.15 * g.size)
+                    if rests.count < 900 { rests.append(Rest(bank: ledge.d.id, x: position, spot: spot(g))) }
+                    // Snow behind windows can still land on the next ledge below.
+                    done = ledge.d.id == Bank.dock || pref.inFront
+                    break
+                }
+            }
             if done { if falling { g = spawn(false) } else { gone.append(i) } }
             if g.p.x < -80 { g.p.x += W + 150 } else if g.p.x > W + 80 { g.p.x -= W + 150 }
             flakes[i] = g

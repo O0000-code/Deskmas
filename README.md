@@ -112,7 +112,7 @@ You need Xcode 16 or later. Clone the repository, download `media.zip` (the wall
 
 ```sh
 sh scripts/build.sh              # makes dist/Deskmas.app
-sh tests/run.sh                  # snow: 305 checks, no screen needed
+sh tests/run.sh                  # snow: 321 checks, no screen needed
 sh tests/decor.sh check          # decorations
 sh tests/walls.sh                # wallpapers
 bash tests/folders.sh              # folder icons, on throw-away folders only

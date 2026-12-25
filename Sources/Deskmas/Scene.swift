@@ -339,7 +339,11 @@ final class Scene {
         if pref.snowing, sky.clear > 0.4, sky.T < -3 { for d in banks { let was = hurry; hurry = 60; for _ in 0..<Int(min(60, seconds / 10)) { grow(d, 0.1) }; hurry = was } }
     }
 
-    // MARK: one frame
+}
+
+// MARK: one frame
+
+extension Scene {
     func step(_ dt: Float, _ time: Double) {
         guard visible else { return }                                                           // full-screen apps, locked screen: nobody sees it
         now = time; admit(now); tick += 1; if now - lastRate > (hurry > 1 ? 0.1 : 2) { lastRate = now; weather(); if tick % 12 == 1 { wallpaper() }; let deep = pref.depth.limit; for d in banks.values { d.limit = deep * (d.id == ahead ? 0.8 : 1) } }
@@ -365,16 +369,28 @@ final class Scene {
         fall(dt, ledges); happen(dt, ledges)
         let thaw: Float = pref.snowing ? 0 : 1                                                          // switched off: what lies there melts, it does not vanish
         let heat: Float = [.nominal: 0, .fair: 2, .serious: 6, .critical: 9][ProcessInfo.processInfo.thermalState] ?? 0    // a Mac that works hard warms its Dock
+        var departures: [(Shelf, Spill)] = []
         for l in ledges {
             if here { stroke(l, from, m) }
             grow(l.d, dt); if frost[l.d.id] != nil { let j = length(l.d.pull); if j > 2600 { snap(l, l.d.vel, min(0.25, (j - 2600) / 60000)) } }
             guard l.d.lived != now, mine(l.d) else { continue }; l.d.lived = now; l.d.at = real
             if l.d.id != Bank.dock { gather(l.d) }                                                             // this display may just have taken the window over
             let T = sky.T + (l.d.id == Bank.dock ? heat : l.d.id == ahead ? 0.6 : 0)                          // the window in use is a little warmer than the others
-            for s in l.d.step(dt, T, thaw: thaw, hurry: hurry, { calm ? 0 : self.air.wind([l.o.x + $0, l.o.y - 16]).x - l.d.vel.x }) { spill(s, l) }
+            let spills = l.d.step(dt, T, thaw: thaw, hurry: hurry) { coord in
+                guard !calm else { return 0 }
+                let position = l.at == nil ? l.o.x + coord : l.x(l.d.column(coord))
+                return self.air.wind([position, l.o.y - 16]).x - l.d.vel.x
+            }
+            for event in spills {
+                if event.lip { spill(event, l) } else { departures.append((l, event)) }
+            }
             dwell(dt, l); drip(dt, l); rattle(l, m, here)
         }
-        Trim.shared.step(self, dt); tumble(dt, ledges); drift(dt, ledges); rain(dt, ledges); pass()
+        Trim.shared.step(self, dt); tumble(dt, ledges); drift(dt, ledges); rain(dt, ledges)
+        // These grains left at the end of this tick. Show their contact once
+        // before the next wind step can move them several pixels away.
+        for (ledge, event) in departures { spill(event, ledge) }
+        pass()
         if front != nil { show(ledges, thaw) }
     }
 
@@ -386,14 +402,49 @@ final class Scene {
         guard pref.sound, pretend == nil || Sound.shared.offline else { return }; var a = frame.minX, b = frame.maxX; for o in others() { a = min(a, o.frame.minX); b = max(b, o.frame.maxX) }
         Sound.shared.hit(n, Float((frame.minX + Double(x) - a) / max(1, b - a)) * 2 - 1, power) }
 
+    /// The wind separates grains by velocity after they leave the snow.
+    private func blow(_ event: Spill, from ledge: Shelf, column: Int) {
+        let source = ledge.x(column)
+        let layer = ledge.snowLayer(source)
+        // Keep hidden or subpixel powder in the mass balance without
+        // drawing a brighter grain in front of the occluding window.
+        guard ledge.d.open[column], ledge.d.seen[column] > 0.5, layer.depth * scale >= 1 else {
+            faded += event.area
+            return
+        }
+        let origin = V2(source, ledge.o.y - layer.top) + ahead(ledge.d)
+        var remaining = event.area
+        while remaining > 0 {
+            let grain = min(remaining, rnd(0.3, 1.3))
+            remaining -= grain
+            let velocity = V2(event.vel.x * rnd(0.8, 1.1), -event.vel.y)
+            add(Dust(p: origin, v: velocity, size: rnd(0.36, 0.82), fall: rnd(4, 40),
+                     tau: 0.09, life: rnd(0.7, 2.6), tone: rnd(0.8, 1), area: grain))
+        }
+    }
+
     /// Snow that has just left a bank.
-    private func spill(_ s: Spill, _ l: Shelf) {
+    func spill(_ s: Spill, _ l: Shelf) {
         let c = l.d.column(s.x), x = s.x < 0 ? l.o.x + s.x : s.x >= Float(l.d.h.count) * 2 - 3 ? l.o.x + l.w : l.x(c)
-        if s.blown { let j = x + rnd(-5, 5), x = l.d.open[l.d.column(l.local(j))] ? j : x; var left = s.area
-            while left > 0 { let a = min(left, rnd(0.3, 1.3)); left -= a; add(Dust(p: [x + rnd(-3, 3), l.o.y - l.d.top(c) - 0.5 - 5 * rnd(0, 1) * rnd(0, 1)], v: [s.vel.x * rnd(0.8, 1.1), -s.vel.y], size: rnd(0.36, 0.82), fall: rnd(4, 40), tau: 0.09, life: rnd(0.7, 2.6), tone: rnd(0.8, 1), area: a)) }; return }
+        if s.blown { blow(s, from: l, column: c); return }
+        if !s.lip, s.tool == nil {
+            // A side slide leaves at its last visible contact, before the glass curves away.
+            guard let origin = l.slideExit(left: s.x < 0, scale: scale) else {
+                if l.d.id == Bank.dock {
+                    below += s.area
+                } else {
+                    // Snow that passed behind a window can still reach a lower ledge.
+                    let lower = banks.values.filter { $0.rect.minY > l.d.rect.minY }
+                    let grain = Dust(p: [x, l.o.y], v: .zero, area: s.area)
+                    sift(grain, lower.sorted { $0.rect.minY < $1.rect.minY }.map(shelf))
+                }
+                return
+            }
+            crumble(origin + ahead(l.d), s.area, [s.vel.x * rnd(0.8, 1.15), -s.vel.y], l.d.id, attached: true)
+            return
+        }
         if let t = s.tool { spray([l.o.x + t.x, l.o.y - t.y], [s.vel.x, -s.vel.y], s.area, l.d.bond[c], l.d.id); return }
         if s.lip { sound(.slide, x, smooth(1, 60, s.area)); crumble([x, l.o.y - l.d.base[c] + (s.low > 0 ? s.low : 6)], s.area, [s.vel.x, -s.vel.y], l.d.id, late: s.low > 0 ? 0 : rnd(0, 0.3), size: s.size); if s.size.x > 12 { snap(l, .zero, 9, s.x - s.size.x / 2...s.x + s.size.x / 2) } }
-        else { crumble([x, l.o.y - l.d.base[c] + rnd(-0.8, 0.1) * min(16, l.d.h[c]) - (s.vel.y > 0 ? l.d.h[c] / 2 : -4)], s.area, [s.vel.x * rnd(0.8, 1.15), -s.vel.y], l.d.id) }
     }
 
     /// The pointer goes through snow like a finger.
@@ -472,17 +523,47 @@ struct Shelf { let d: Bank, o: V2, w: Float, at: [Float]?; var caps: [DockShape.
         let u = max(0, local(x) / 2), i = min(d.h.count - 2, Int(u))
         return (i, min(1, u - Float(i)))
     }
-    func dockTop(_ x: Float) -> Float {
-        let (i, t) = sample(x)
-        func height(_ k: Int) -> Float { d.base[k] + (d.h[k] - d.sink[k]) * thicknessScale(k) }
-        return height(i) * (1 - t) + height(i+1) * t
+    /// Rounded ledges use the same arc and loss of cover as
+    /// bankSlice in fresh.metal. Distances here are on screen after stretching.
+    func snowLayer(_ position: Float) -> (top: Float, depth: Float) {
+        let (index, fraction) = sample(position)
+        let left = (1 - fraction) * thicknessScale(index)
+        let right = fraction * thicknessScale(index + 1)
+        var depth = d.h[index] * left + d.h[index + 1] * right
+        var base = d.base[index] * (1 - fraction) + d.base[index + 1] * fraction
+        base -= d.sink[index] * left + d.sink[index + 1] * right
+        let inset = max(0, min(position - o.x, o.x + w - position))
+        let radius = d.radius
+        if inset < radius {
+            let offset = radius - inset
+            base -= radius - sqrt(max(0, radius * radius - offset * offset))
+            let end = 1 - min(1, max(0, (inset / radius - 0.12) / 0.58))
+            depth *= 1 - end * end * end
+        }
+        return (base + depth, depth)
+    }
+
+    func slideExit(left: Bool, scale: Float) -> V2? {
+        for offset in d.h.indices {
+            let column = left ? offset : d.h.count - 1 - offset
+            let position = x(column)
+            let inset = left ? position - o.x : o.x + w - position
+            guard inset <= d.radius, d.open[column], d.seen[column] > 0.5 else { return nil }
+            if inset <= 0.12 * d.radius { continue }
+            // Do not bridge a dry gap to borrow a more distant pile.
+            guard d.h[column] > 0.15 else { return nil }
+            let layer = snowLayer(position)
+            if layer.depth * scale >= 1 { return [position, o.y - layer.top] }
+        }
+        return nil
     }
     /// Height of the snow surface under x on the screen.
     func top(_ x: Float) -> (y: Float, column: Int)? {
         guard x > o.x, x < o.x + w else { return nil }
         let c = d.column(local(x))
         guard d.open[c] else { return nil }
-        return (o.y - (at == nil ? d.top(c) : dockTop(x)), c)
+        let curved = min(x - o.x, o.x + w - x) < d.radius
+        return (o.y - (at == nil && !curved ? d.top(c) : snowLayer(x).top), c)
     }
 
     func draw(into p: inout Drawing, strata: Bool) {

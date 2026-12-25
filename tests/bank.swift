@@ -65,7 +65,14 @@ for v in [Float(60), 150, 250] { let b = full(620, minutes: 1), start = b.area, 
     check(f("wind of %.0f for ten seconds: no row of waves", v), waves(b.h) < was + 1, f("%.1f -> %.1f points", was, waves(b.h))); check("  some of it blows away, most stays", b.area > start * 0.6 && (v < 100 || out > start * 0.005), f("%.0f %% left", 100 * b.area / start))
     check("  nothing is made or lost", abs(start - out - b.area) < start * 0.01, f("off by %.2f %%", 100 * (start - out - b.area) / start)) }
 do { let b = full(620, minutes: 1); b.vel = [400, 0]; var blown: [Spill] = []; for _ in 0..<300 { blown += b.step(1 / 60, -4) { _ in -120 } }       // a window that moves to the right feels the wind from the right
-    check("wind: what blows off a moving window falls behind it", blown.count > 100 && blown.contains { $0.x < 1 } && blown.allSatisfy { $0.blown && $0.vel.x > 150 && $0.vel.x < 380 }, f("%.0f times, at %.0f to %.0f, the window at 400", Double(blown.count), blown.map(\.vel.x).min() ?? 0, blown.map(\.vel.x).max() ?? 0)) }
+    // The first position is on the donor. Relative to the moving window,
+    // some of the powder must clear the trailing edge within a short flight.
+    let crosses = blown.contains { $0.x + 0.2 * ($0.vel.x - b.vel.x) < 0 }
+    let trails = blown.allSatisfy { $0.blown && $0.x >= 0 && $0.x <= 620 && $0.vel.x > 150 && $0.vel.x < 380 }
+    check("wind: what blows off a moving window falls behind it", blown.count > 100 && crosses && trails,
+          f("%.0f times, at %.0f to %.0f, the window at 400", Double(blown.count),
+            blown.map(\.vel.x).min() ?? 0, blown.map(\.vel.x).max() ?? 0))
+}
 func blown(_ v: Float, _ b: Bank) -> Float { var s: Float = 0; for _ in 0..<300 { s += b.step(1 / 60, -4) { _ in v }.reduce(Float(0)) { $0 + ($1.blown ? $1.area : 0) } }; return s }
 do { let gentle = blown(45, full(620, minutes: 1)), strong = full(620, minutes: 1), had = strong.area, s = blown(150, strong), soaked = full(620, minutes: 1); soaked.wet = 1; let w = blown(150, soaked)
     check("wind: a strong one lifts a veil of powder, a light one does not", gentle < s * 0.05 && s > had * 0.01 && s < had * 0.2, f("%.1f %% of the snow in five seconds, %.1f %% in a light one", 100 * s / had, 100 * gentle / had)); check("wind: wet snow stays where it is", w < s * 0.1, f("%.0f, dry %.0f", w, s)) }

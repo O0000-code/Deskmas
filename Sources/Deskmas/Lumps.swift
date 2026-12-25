@@ -102,14 +102,22 @@ extension Scene {
         if lumps.count < 400 { lumps.append(L) } else { for g in L.grains { puff(L.p + g.o, L.v, g.r, area: g.r * g.r * 2.4 * L.load) } }
     }
     /// A given amount of snow falls from one place: part of it as powder, the rest as a small lump. `size`: how wide and tall it was where it hung.
-    func crumble(_ p: V2, _ area: Float, _ v: V2, _ id: Int, late: Float = 0, size: V2 = V2()) {
+    func crumble(_ p: V2, _ area: Float, _ v: V2, _ id: Int, late: Float = 0, size: V2 = V2(), attached: Bool = false) {
         let fine = area < 7 ? area : area * min(1, pref.feel.fine * rnd(0.6, 1.2)), area = area - fine, half = size / 2, one = max(1, fine / 70); var left = fine
-        while left > 0.01 { let a = min(left, rnd(0.6, 2.2) * one); left -= a; puff(p + [rnd(-6, 6) * rnd(0, 1) + rnd(-1, 1) * half.x, -rnd(0, 5) + rnd(-1, 1) * half.y], v + [rnd(-12, 12), rnd(-12, 12)], (a / 2.4).squareRoot(), area: a) }
+        while left > 0.01 {
+            let amount = min(left, rnd(0.6, 2.2) * one)
+            left -= amount
+            let offset = attached ? V2.zero : V2(
+                rnd(-6, 6) * rnd(0, 1) + rnd(-1, 1) * half.x,
+                -rnd(0, 5) + rnd(-1, 1) * half.y
+            )
+            puff(p + offset, v + [rnd(-12, 12), rnd(-12, 12)], (amount / 2.4).squareRoot(), area: amount)
+        }
         if area < 0.01 { return }
         var L = Lump(); L.skip = id; L.wait = late; let R = (area / 2.9).squareRoot(), rx = max(R * 1.1, half.x * 0.8), ry = min(R * 0.9, max(2, half.y)); left = min(area, 900)
         while left > 0 { let a = rnd(0, 6.28), q = rnd(0, 1).squareRoot(), r = rnd(1.0, 2.2); L.grains.append(Grain(o: [cos(a) * q * rx, sin(a) * q * ry], r: r, tone: 0.66 - sin(a) * 0.3)); left -= r * r * 2.4 }
         L.load = area / L.grains.reduce(0) { $0 + $1.r * $1.r * 2.4 }
-        launch(&L, p - [0, size == .zero ? R * 0.6 : 0], v)
+        launch(&L, p - [0, size == .zero && !attached ? R * 0.6 : 0], v)
     }
     /// A round tool at p goes through snow at speed v. Snow neither bounces off it nor sticks to it: every bit gets the tool's speed along the normal where it is met, V cos θ, and leaves that way.
     /// So the snow in front goes fastest and what rides up over the tool slowest, and it opens like a fan. Loose snow flies as powder, knitted snow in crumbs.
@@ -155,7 +163,10 @@ extension Scene {
             if let l = ledges.first(where: { $0.d.id == L.skip }), L.p.y < l.o.y - 60 { L.skip = 0 }          // thrown high up it may come down where it was, otherwise it falls past its own ledge
             for l in ledges where l.d.id != L.skip {
                 guard L.p.x > l.o.x - 4, L.p.x < l.o.x + l.w + 4 else { continue }
-                let x = l.local(L.p.x), c = l.d.column(x), top = l.o.y - (l.at == nil ? l.d.base[c] + l.d.h[c] : l.dockTop(L.p.x)) - L.r * 0.4
+                let x = l.local(L.p.x), c = l.d.column(x)
+                let corner = min(L.p.x - l.o.x, l.o.x + l.w - L.p.x) < l.d.radius
+                let height = l.at != nil || corner ? l.snowLayer(L.p.x).top : l.d.base[c] + l.d.h[c]
+                let top = l.o.y - height - L.r * 0.4
                 guard l.d.open[c], y0 <= top + 2, L.p.y > top else { continue }
                 let S = min(1, length(L.v) / 700)
                 for g in L.grains { let q = turned(g.o, L.a), a = g.r * g.r * 2.4 * L.load
@@ -183,7 +194,7 @@ extension Scene {
     }
 
     /// Powder that can no longer be seen is still snow. The wind carries a part of it off, the rest sinks down to the next ledge below: so what slides off a tall window reaches the Dock.
-    private func sift(_ g: Dust, _ ledges: [Shelf]) {
+    func sift(_ g: Dust, _ ledges: [Shelf]) {
         if rnd(0, 1) > 0.2, let (l, s) = ledges.lazy.compactMap({ l in l.top(g.p.x).map { (l, $0) } }).first(where: { $0.1.y > g.p.y }) { l.d.settle(Float(s.column) * 2, g.area) } else { faded += g.area } }
 
     func drawPieces(into p: inout Drawing) {
