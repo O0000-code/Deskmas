@@ -224,7 +224,14 @@ struct Box { var x, y, w, h: Double, dark = false, kind = 0, alpha = 1.0; var re
     static func drawDock(_ c: CGContext, _ d: DockShape, _ h: Double) {
         let s = scale, r = d.now; c.saveGState(); c.translateBy(x: 0, y: h); c.scaleBy(x: s, y: -s)
         let g = CGPath(roundedRect: r, cornerWidth: 24, cornerHeight: 24, transform: nil); c.addPath(g); c.setFillColor(dark ? grey(0.2, 0.55) : grey(1, 0.42)); c.fillPath(); c.addPath(g); c.setStrokeColor(grey(1, 0.5)); c.setLineWidth(0.7); c.strokePath()
-        for (i, o) in d.items.enumerated() { let w = o.width * 0.8, q = CGRect(x: o.midX - w / 2, y: o.minY + 6 + o.width * 0.10, width: w, height: w), k = hues[i % hues.count]; c.addPath(CGPath(roundedRect: q, cornerWidth: w * 0.235, cornerHeight: w * 0.235, transform: nil)); c.setFillColor(CGColor(srgbRed: k.0, green: k.1, blue: k.2, alpha: 1)); c.fillPath() }
+        for (index, item) in d.items.enumerated() {
+            let picture = DockShape.artwork(in: item)
+            let radius = item.width * 0.19
+            let hue = hues[index % hues.count]
+            c.addPath(CGPath(roundedRect: picture, cornerWidth: radius, cornerHeight: radius, transform: nil))
+            c.setFillColor(CGColor(srgbRed: hue.0, green: hue.1, blue: hue.2, alpha: 1))
+            c.fillPath()
+        }
         c.restoreGState()
     }
 }

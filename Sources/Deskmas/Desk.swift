@@ -17,10 +17,26 @@ struct DockShape: Equatable {
         var a = (rest.minX, now.minX); for (s, i) in zip(slots, items) { let b = (s.midX, i.midX); if x < b.0 { return a.1 + (x - a.0) / max(1, b.0 - a.0) * (b.1 - a.1) }; a = b }
         let b = (rest.maxX, now.maxX); return a.1 + (x - a.0) / max(1, b.0 - a.0) * (b.1 - a.1)
     }
-    /// The icons that have grown out above the glass: from where to where their pictures reach, how far they stand out, and how round their corners are.
-    /// Icons grow upwards, their feet stay where they are. The picture fills eight tenths of the slot (measured on macOS 27).
+    /// AX reports a padded tile. Its visible artwork is centred in the *current*
+    /// tile, including the vertical inset. A settled 87 pt tile on macOS 27
+    /// measures about 134 pixels across at 2x. Do not extrapolate from rest.
+    static func artwork(in item: CGRect) -> CGRect {
+        let side = item.width * 0.77
+        return CGRect(x: item.midX - side / 2, y: item.midY - side / 2, width: side, height: side)
+    }
+
     struct Cap: Equatable { var from, to, up, round: Double }
-    var caps: [Cap] { calm ? [] : zip(slots, items).compactMap { s, i in guard i.width > 40, i.width > s.width + 0.2 else { return nil }; let w = i.width, up = now.minY - (s.minY + 4 + s.width * 0.9 - w * 0.8); return up > 0 ? Cap(from: i.midX - w * 0.4, to: i.midX + w * 0.4, up: up, round: w * 0.19) : nil } }
+    var caps: [Cap] {
+        guard !calm else { return [] }
+        return zip(slots, items).compactMap { slot, item in
+            guard item.width > 40, item.width > slot.width + 0.2 else { return nil }
+            let picture = Self.artwork(in: item)
+            let rise = now.minY - picture.minY
+            guard rise > 0 else { return nil }
+            return Cap(from: picture.minX, to: picture.maxX, up: rise, round: item.width * 0.19)
+        }
+    }
+
     /// How far an icon stands out above the glass at x.
     func lift(_ x: Double, _ caps: [Cap]) -> Double {
         var y = 0.0; for c in caps where x > c.from && x < c.to { let e = max(0, c.round - min(x - c.from, c.to - x)); y = max(y, c.up - (c.round - (c.round * c.round - e * e).squareRoot())) }; return y }

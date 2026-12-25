@@ -122,7 +122,49 @@ extension World {
         check(label, condition)
     }
 
+    /// Measured independently of the simulated support on a 2x bottom Dock.
+    /// The visible edge comes from the settled icon silhouette, not its AX box.
+    private static func checkIconEdges() {
+        let glass = CGRect(x: 1, y: 1034, width: 1726, height: 78)
+        let slot = CGRect(x: 849.81725, y: 1033.6345, width: 62.3655, height: 78.3655)
+        func geometry(_ width: CGFloat) -> DockShape {
+            let frame = CGRect(x: 881 - width / 2, y: 1096 - width, width: width, height: width + 16)
+            return DockShape(rest: glass, now: glass, slots: [slot], items: [frame])
+        }
+        func rendered(_ shape: DockShape) -> Shelf {
+            let bank = Bank(Bank.dock, glass, radius: 24, limit: 32)
+            bank.h = Array(repeating: 1.1, count: bank.h.count)
+            let mapped = bank.h.indices.map { Float(shape.place(glass.minX + Double(2 * $0))) }
+            let shelf = Shelf(d: bank, o: [1, 1034], w: 1726, at: mapped, caps: shape.caps)
+            var contact = DockContact()
+            contact.align(shelf, 0)
+            return shelf
+        }
+        let peak = rendered(geometry(87))
+        let side = rendered(geometry(83.7))
+        /// Check both the support and the final columns against independent
+        /// measured edges. A self-consistent but floating support must fail.
+        func seated(_ shelf: Shelf, edge: Float) -> Bool {
+            var picture = Drawing()
+            shelf.draw(into: &picture, strata: true)
+            let centre = shelf.d.column(880)
+            guard picture.columns.indices.contains(centre) else { return false }
+            let snow = picture.columns[centre].a
+            return abs(shelf.d.base[centre] - edge) <= 0.5 && snow.w <= edge && snow.w + snow.x > edge
+        }
+        expect(seated(peak, edge: 7) && seated(side, edge: 4.5),
+               "thin snow meets the visible 87 and 83.7 pt icon tops")
+        let offsets: [Float] = [0, 8, 16, 20, 24, 28]
+        let measured: [Float] = [4.5, 4.5, 4, 3.5, 2, 0]
+        let matches = zip(offsets, measured).allSatisfy { delta, height in
+            [881 - delta, 881 + delta].allSatisfy { abs(side.contactAt($0).height - height) <= 0.5 }
+        }
+        expect(matches, "both shoulders meet the independently measured contour within one Retina pixel")
+        expect(geometry(77).caps.isEmpty, "no contact while the visible icon is below the glass")
+    }
+
     static func dockContact() {
+        checkIconEdges()
         precondition(opt("store") != nil)
         for frequency in [30, 60, 120] {
             for trial in Trial.samples + [
