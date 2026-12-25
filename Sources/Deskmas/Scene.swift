@@ -3,7 +3,7 @@ import AppKit
 import simd
 
 /// A desk that is not there: films and tests set the windows, the Dock and the pointer themselves.
-final class Pretend { var windows: [Win] = [], dock: DockShape?, hand = V2(-999, -999), typing = false, sky: Climate?, ahead = 0.0, left = 0.0, top = 0.0, linked = false, hidden = false, apart = false, calm = false, late: Float = 0 }        // late: how long a frame takes to reach the eye; linked: one of several displays, `left` and `top` are where it begins
+final class Pretend { var windows: [Win] = [], offscreen: Set<Int> = [], dock: DockShape?, hand = V2(-999, -999), typing = false, sky: Climate?, ahead = 0.0, left = 0.0, top = 0.0, linked = false, hidden = false, apart = false, calm = false, late: Float = 0 }        // late: how long a frame takes to reach the eye; linked: one of several displays, `left` and `top` are where it begins
 
 final class Scene {
     let screen: NSScreen?, pretend: Pretend?, frame: CGRect, scale: Float, W: Float, H: Float, back: Pane?, under: Pane?, front: Pane?, air: Air, pref = Settings.shared
@@ -162,14 +162,16 @@ final class Scene {
         if let p = pretend { got = p.windows } else if now - max(lastMove, Scene.moved) < 1 || NSEvent.pressedMouseButtons != 0 || opt("hand") != nil { got = Desk.windowsNow(&round, now) } else {
             got = Desk.answer(after: &round)
             let since = { (t: CGEventType) in CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: t) }
-            let gap = since(.keyDown) < 0.5 ? 0.03 : since(CGEventType(rawValue: ~0)!) > 3 ? 0.33 : 0.1
+            // A click on the close button starts the fade on mouse-up, after the synchronous polls stop.
+            let gap = since(.keyDown) < 0.5 || since(.leftMouseUp) < 0.2 ? 0.03 : since(CGEventType(rawValue: ~0)!) > 3 ? 0.33 : 0.1
             if now - lastAsk > gap { lastAsk = now; Desk.ask() }
         }
-        guard let all = got else { return }; let list = apart ? all.filter { shows($0.rect) } : all; if pretend == nil { Scene.moved = max(Scene.moved, lastMove) }
+        guard let got else { return }; let all = got.filter(\.visible)
+        let list = apart ? all.filter { shows($0.rect) } : all; if pretend == nil { Scene.moved = max(Scene.moved, lastMove) }
         let gap = Float(max(now - lastPoll, 1 / 120)); lastPoll = now
         let order = list.filter { $0.rect.intersects(frame) }; var seen: Set<Int> = [Bank.dock]; ahead = order.first { $0.layer == 0 }?.id
         if pref.onWindows { for w in order where w.layer == 0 && w.rect.minY > frame.minY + 44 && w.rect.minY < frame.maxY - 60 { seen.insert(w.id); follow(w, gap) } }
-        lost(banks.keys.filter { !seen.contains($0) }, still: seen.count - 1, Dictionary(all.map { ($0.id, $0.rect) }, uniquingKeysWith: { a, _ in a }))
+        lost(banks.keys.filter { !seen.contains($0) }, still: seen.count - 1, got)
 
         if now - lastLook > 0.4 { lastLook = now; bareDesk = uncovered(order) }
 
@@ -251,20 +253,26 @@ final class Scene {
 
     /// Windows that are gone. One that was closed or put away drops its snow. When the user goes to another desktop, all of them leave at once
     /// and still exist: their snow is kept until they come back. (One window alone that goes while another comes: the same.)
-    private func lost(_ ids: [Int], still: Int, _ list: [Int: CGRect]) {
+    private func lost(_ ids: [Int], still: Int, _ windows: [Win]) {
         if !leaving.isEmpty { leaving = leaving.filter { ids.contains($0.key) } }; if ids.isEmpty { return }
         for id in ids { guard let d = banks[id] else { continue }
             if let o = others().first(where: { $0.banks[id] === d }) {                                   // it has gone over to the other display, and all that belongs to it
                 if let e = eaves[id], o.eaves[id] == nil { o.eaves[id] = e }; if let w = tanks[id] { o.tanks[id] = (o.tanks[id] ?? 0) + w }
                 drop(id); continue }
-            if let r = list[id] { if pref.onWindows, !shows(r), !far(d.rect, r) { store(id, live: true) } else { release(shelf(d), d.vel) }; drop(id); continue }        // the other display has not looked yet
-            let exists = pretend == nil && !((CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(id)) as? [Any]) ?? []).isEmpty
-            if exists, pref.onWindows {
+            let w = windows.first { $0.id == id }
+            if let w, w.visible {
+                if pref.onWindows, !shows(w.rect), !far(d.rect, w.rect) { store(id, live: true) } // the other display has not looked yet
+                else { release(shelf(d), d.vel) }
+                drop(id); continue
+            }
+            // An on-screen window fading through the visibility threshold has already lost its
+            // support. Only an absent window number could belong to a different Space.
+            if w == nil, pref.onWindows, pretend?.offscreen.contains(id) ?? Desk.exists(id) {
                 if ids.count > 1 || still == 0 || now - lastCome < 1 || now - Scene.spaceAt < 1.5 { store(id); drop(id); continue }
                 // One window alone: put away, or the only one of its desktop? The system says so a moment later.
                 let since = leaving[id] ?? now; leaving[id] = since; lastMove = now; if now - since < 0.2 { continue }
             }
-            release(shelf(d), d.vel); drop(id) }
+            release(shelf(d), d.vel, closing: pref.onWindows); drop(id) }
     }
     private func drop(_ id: Int) { banks[id] = nil; frost[id] = nil; eaves[id] = nil; tanks[id] = nil; rests.removeAll { $0.bank == id }; icicles.removeAll { $0.bank == id }; leaving[id] = nil }
     /// From the top of the screen downwards, one ledge after the other: what falls is still in the air when the next one lets go.
@@ -413,7 +421,8 @@ final class Scene {
         let place = Dictionary(stack.enumerated().map { ($1.id, $0) }) { a, _ in a }, trim = Trim.shared.easels(self); f.high = trim?.dock
         for l in ledges.sorted(by: { place[$0.d.id] ?? .max > place[$1.d.id] ?? .max }) { if l.d.id == Bank.dock { l.draw(into: &u, strata: pref.look.layered); continue }
             let t = trim?.on[l.d.id]; f.homes += drawHomes([l]); f.stems += drawFrost([l]); l.draw(into: &f, strata: pref.look.layered); f.steps.append(.init(homes: f.homes.count, low: t?.low, stems: f.stems.count, banks: f.banks.count, high: t?.high)) }
-        let e = drawEaves(ledges); f.cones = e.cones; let low = ledges.filter { $0.d.id == Bank.dock }; u.homes = drawHomes(low); u.stems = drawFrost(low, loose: false); f.flakes += drawPieces() + e.drops
+        let e = drawEaves(ledges); f.cones = e.cones; let low = ledges.filter { $0.d.id == Bank.dock }; u.homes = drawHomes(low); u.stems = drawFrost(low, loose: false)
+        drawPieces(into: &f); f.flakes += e.drops
         return (b, u, f)
     }
 

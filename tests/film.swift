@@ -6,7 +6,7 @@ import AppKit
 import Metal
 import simd
 
-struct Box { var x, y, w, h: Double, dark = false, kind = 0, gone = false; var rect: CGRect { CGRect(x: x, y: y, width: w, height: h) } }
+struct Box { var x, y, w, h: Double, dark = false, kind = 0, alpha = 1.0; var rect: CGRect { CGRect(x: x, y: y, width: w, height: h) } }
 
 @main enum Film {
     static let W = 1280.0, H = 800.0, scale = opt("scale").flatMap(Double.init) ?? 2, fps = opt("fps").flatMap(Double.init) ?? 30, dark = argv.contains("--dark"), space = CGColorSpace(name: CGColorSpace.sRGB)!
@@ -41,6 +41,13 @@ struct Box { var x, y, w, h: Double, dark = false, kind = 0, gone = false; var r
 
     /// What happens on the desk at time t. Times below zero prepare it and are not filmed.
     static func act(_ scene: String, _ t: Double) -> Act {
+        if scene == "close" {
+            // Two overlapping windows. Keep each number in the on-screen list until its fade ends.
+            func fade(_ start: Double) -> Double { t < start + 0.26 ? exp(-24 * max(0, t - start)) : 0 }
+            let windows = [Box(x: 75, y: 110, w: 700, h: 320, alpha: fade(1)),
+                           Box(x: 110, y: 245, w: 1090, h: 392, kind: 1, alpha: fade(2.8))]
+            return Act(boxes: windows, sky: Climate(T: -4, R: t < -5 ? 2 : 0.1, clear: 0), hurry: t < -5 ? 200 : 1)
+        }
         var a = Act(boxes: desk); if scene == "wide" || scene == "bare" { a.boxes = [Box(x: 40, y: 168, w: 1200, h: 420)] }; if shows[scene] != nil { a.boxes = scene == "skaters" ? [Box(x: 150, y: 300, w: 760, h: 330)] : porch; if t < 0 { a.hurry = t < -5 ? 60 : 8; a.sky = Climate(T: -4, R: 1.2, clear: 0); return a }; a.sky = Climate(T: -4, R: 0.8, clear: 0); play(scene, t, &a); return a }; if t < 0, scene != "bare" { a.hurry = t < -5 ? 220 : 20; a.sky = Climate(T: -4, R: t < -5 ? 2 : 0.3, clear: 0); return a }
         switch scene {
         case "push":                                                                   // along, stop, a second groove, a press from above, a quick swipe
@@ -98,7 +105,7 @@ struct Box { var x, y, w, h: Double, dark = false, kind = 0, gone = false; var r
             var a = act(name, t); if let h = opt("still-hand")?.split(separator: ",").compactMap({ Float($0) }) { a.hand = V2(h[0], h[1]) }
             k += ((a.near ? 1 : 0) - k) * min(1, dt * 14); p.dock = dock(a.hand, k); p.hand = a.hand; p.sky = a.sky; p.typing = a.typing; if name != "round" { p.ahead += dt * Double(a.hurry - 1) }; scene.hurry = a.hurry; scene.squall = a.squall; if name == "round" { Scene.shift += dt * 100 }
             Scene.piling = t < 0 && name != "round"
-            p.windows = a.boxes.enumerated().filter { !$1.gone }.map { Win(id: 100 + $0, rect: $1.rect, layer: 0) }
+            p.windows = a.boxes.enumerated().filter { $1.alpha > 0 }.map { Win(id: 100 + $0, rect: $1.rect, layer: 0, alpha: $1.alpha) }
             if t >= 1, t - dt < 1, let b = scene.banks[101] { if name == "over" { b.slides = [Slide(at: 175, left: 44, right: 36, deep: (b.h[175]) * 0.72, time: 2.4)] } else if name == "along" { b.slides = [Slide(at: 150, left: 0, right: 131, deep: 46, time: 4, side: 1)] } }
             scene.step(Float(dt), t + 1000); if let tape { Sound.shared.desk = scene.heard(t + 1000); Sound.shared.tick(Float(dt), t + 1000); Sound.shared.pull(800, reel!); if t >= 0 { try? tape.write(from: reel!) } }; t += dt; n += 1
             let due = at.map { shot < $0.count && t >= $0[shot] } ?? (t >= 0 && n % every == 0); guard due else { continue }
@@ -110,8 +117,10 @@ struct Box { var x, y, w, h: Double, dark = false, kind = 0, gone = false; var r
             cb.commit(); cb.waitUntilCompleted(); let L = textures.map(image)
             let full = CGRect(x: 0, y: 0, width: px, height: py)
             c.draw(bg, in: full); c.draw(L[0], in: full)
-            for (i, b) in a.boxes.enumerated().reversed() where !b.gone { let key = "\(i) \(b.w) \(b.h)"; if made[key] == nil { made[key] = window(b, front: i == 0) }; let m = made[key]!, q = 40 * scale
+            for (i, b) in a.boxes.enumerated().reversed() where b.alpha > 0 { let key = "\(i) \(b.w) \(b.h)"; if made[key] == nil { made[key] = window(b, front: i == 0) }; let m = made[key]!, q = 40 * scale
+                c.setAlpha(b.alpha)
                 c.draw(m, in: CGRect(x: (b.x * scale).rounded() - q, y: Double(py) - ((b.y + b.h) * scale).rounded() - q, width: Double(m.width), height: Double(m.height))) }
+            c.setAlpha(1)
             c.draw(L[1], in: full); drawDock(c, p.dock!, Double(py)); c.draw(L[2], in: full)
             if a.hand.x > 0, !clean { arrow(c, a.hand, Double(py)) }
             if at == nil { film.1.fileHandleForWriting.write(Data(bytesNoCopy: c.data!, count: px * py * 4, deallocator: .none)) } else { let i = c.makeImage()!.cropping(to: cut)!, f = URL(filePath: out).appending(path: "\(name)-\(scene.pref.look.rawValue)-\(String(format: "%04.1f", at![shot])).png"); try? FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)

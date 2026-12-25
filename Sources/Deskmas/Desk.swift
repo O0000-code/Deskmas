@@ -1,7 +1,11 @@
 // Where the ledges are: the upper edges of the windows, and the Dock with its icons.
 import AppKit
 
-struct Win { let id: Int, rect: CGRect, layer: Int }
+struct Win {
+    let id: Int, rect: CGRect, layer: Int
+    var alpha: Double = 1
+    var visible: Bool { alpha > 0.3 }
+}
 
 /// The Dock as it stands now. `rest` is where everything is while no icon is magnified, `now` where it is at this moment; both in points from the top left of the main screen.
 struct DockShape: Equatable {
@@ -28,10 +32,16 @@ enum Desk {
         let me = ProcessInfo.processInfo.processIdentifier
         return (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []).compactMap { d in
             guard let layer = d[kCGWindowLayer as String] as? Int, (0..<19).contains(layer), let id = d[kCGWindowNumber as String] as? Int,
-                  d[kCGWindowOwnerPID as String] as? Int32 != me || layer == 0, (d[kCGWindowAlpha as String] as? Double ?? 0) > 0.3,
+                  d[kCGWindowOwnerPID as String] as? Int32 != me || layer == 0,
                   let b = d[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: b), r.width > 160, r.height > 70 else { return nil }
-            return Win(id: id, rect: r, layer: layer)
+            // During a close the window can still be on screen, almost transparent, for several frames.
+            return Win(id: id, rect: r, layer: layer, alpha: d[kCGWindowAlpha as String] as? Double ?? 0)
         }
+    }
+
+    static func exists(_ id: Int) -> Bool {
+        let rows = CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(id)) as? [[String: Any]]
+        return rows?.contains { $0[kCGWindowNumber as String] as? Int == id } == true
     }
 
     // While nothing moves a second thread asks, because the window server may take a whole frame to answer. All screens read the same answer.

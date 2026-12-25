@@ -4,7 +4,7 @@ struct LO { float4 pos [[position]]; float2 q, p; uint id [[flat]]; float3 sun [
 static float lum(float3 c) { return dot(c, float3(.3, .59, .11)); }
 /// Snow has no colour of its own, it shows the light it stands in: the brightest part of the wallpaper is its sun, the rest its sky.
 vertex LO litV(uint v [[vertex_id]], uint i [[instance_id]], constant Ledge *b [[buffer(0)]], constant U &u [[buffer(1)]], texture2d<float> paper [[texture(1)]]) {
-  Ledge k = b[i]; float2 c = float2(v & 1, v >> 1), q = float2(mix(-6., k.width + 6, c.x), mix(k.top + 10, -(k.radius + 10) + min(0., k.low), c.y)); LO o; o.p = k.origin + float2(q.x, -q.y); o.pos = place(o.p, u); o.q = q; o.id = i;
+  LO o; o.p = bankVertex(v, b[i], o.q); o.pos = place(o.p, u); o.id = i;
   constexpr sampler s(filter::linear, address::clamp_to_edge); float3 sum = 0, hot = 0; float w = 0, x = 0; const bool on = u.sky.w > .01;
   for (int j = 0; j < 60; j++) { float2 t = float2((j % 10 + .5) / 10, (j / 10 + .5) / 6); float3 d = on ? paper.sample(s, t, level(0)).rgb : float3(.6, .66, .75); float l = lum(d), a = l * l * l * l + 1e-5; sum += d / 60; hot += d * a; w += a; x += (t.x - .5) * a; }
   hot /= w; x /= w; float m = lum(sum), h = lum(hot), key = saturate((h - m) * 1.6);                                                    // key: 0 overcast ... 1 one bright lamp

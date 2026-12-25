@@ -2,7 +2,7 @@
 using namespace metal;
 // Everything is measured in points from the top left of the screen. Colours leave premultiplied.
 struct Spot { float2 p, e, half_; float angle, alpha, tone, tile, soft, glow; };             // e = half of the streak it leaves in one exposure; tile: -1 a dot, -2 water, others a picture of a clump
-struct Ledge { float2 origin; float width, radius; uint first, count; float top, seed, lean, slip, low, pad; };
+struct Ledge { float2 origin; float width, radius; uint first, count; float top, seed, lean, slip, low, opacity; float2 span, axis; };
 struct Column { float4 a, b; };                                                              // depth, overhang, how visible, height of the ledge itself; density
 struct Stem { float2 a, b; float w, alpha, rank, pad; };
 struct Cone { float2 p, d; float w, seed, hide, pad; };
@@ -102,9 +102,14 @@ fragment float4 coneF(CO i [[stage_in]], constant U &u [[buffer(1)]]) {
 
 // ---- lying snow ----
 struct BO { float4 pos [[position]]; float2 q, p; uint id [[flat]]; };
+// Keep the material coordinates of a falling piece, including its neighbours for lighting.
+static float2 bankVertex(uint v, Ledge k, thread float2 &q) {
+  float2 bounds = k.span.y > k.span.x ? k.span : float2(-6., k.width + 6);
+  q = float2(bounds[v & 1], (v >> 1) ? -(k.radius + 10) + min(0., k.low) : k.top + 10);
+  return k.origin + k.axis * q.x + float2(k.axis.y, -k.axis.x) * q.y;
+}
 vertex BO bankV(uint v [[vertex_id]], uint i [[instance_id]], constant Ledge *b [[buffer(0)]], constant U &u [[buffer(1)]]) {
-  Ledge k = b[i]; float2 c = float2(v & 1, v >> 1), q = float2(mix(-6., k.width + 6, c.x), mix(k.top + 10, -(k.radius + 10) + min(0., k.low), c.y));       // y up from the ledge
-  BO o; o.p = k.origin + float2(q.x, -q.y); o.pos = place(o.p, u); o.q = q; o.id = i; return o;
+  BO o; o.p = bankVertex(v, b[i], o.q); o.pos = place(o.p, u); o.id = i; return o;
 }
 /// One quantity at x, through a smooth curve.
 static float4 at(constant Column *h, Ledge k, float x) {
@@ -115,7 +120,7 @@ static float4 at(constant Column *h, Ledge k, float x) {
 static float corner(float e, float r) { float c = max(0., r - max(e, 0.)); return r - sqrt(max(0., r * r - c * c)); }
 
 /// Where another window lies in front, the snow ends exactly at its edge.
-static float shown(constant Column *h, Ledge k, float x) { float s = clamp(x / 2, 0., float(k.count - 1)); uint i = min(uint(s), k.count - 2); return smoothstep(.3, .7, mix(h[k.first + i].a.z, h[k.first + i + 1].a.z, s - i)); }
+static float shown(constant Column *h, Ledge k, float x) { float s = clamp(x / 2, 0., float(k.count - 1)); uint i = min(uint(s), k.count - 2); return k.opacity * smoothstep(.3, .7, mix(h[k.first + i].a.z, h[k.first + i + 1].a.z, s - i)); }
 
 // The flat looks share one clean outline: the same snow, evened out over a few points, so that a cut keeps its walls and loses its crumbs.
 struct Face { float H, top, low, seen, d, up; float2 g; };                                    // d: distance inside the edge, up: 0 at the foot ... 1 at the surface, g: a place in the snow itself
@@ -156,9 +161,9 @@ fragment float4 grainBank(BO in [[stage_in]], constant Ledge *b [[buffer(0)]], c
   float under = smoothstep(1.2, 5., o.y - in.q.y) * smoothstep(-.2, 1., in.q.y - o.z) * .86; float A = max(a, under); col = mix(mix(COOL, WHITE, .15), col, A > 0 ? saturate(a / A) : 1); A *= o.w; return float4(shade(col, u) * A, A);
 }
 fragment float4 pixelBank(BO in [[stage_in]], constant Ledge *b [[buffer(0)]], constant U &u [[buffer(1)]], constant Column *h [[buffer(2)]]) {
-  Ledge k = b[in.id]; float2 c = floor(in.q / CELL); float4 o = outline(h, k, (c.x + .5) * CELL); if (o.x < .12 || shown(h, k, in.q.x) < .5) discard_fragment(); float y = (c.y + .5) * CELL, deep = o.y + .6 - y; bool in0 = deep > 0 && y > o.z - .6 * CELL;
-  if (!in0) { float l = outline(h, k, (c.x - .5) * CELL).y + .6, r = outline(h, k, (c.x + 1.5) * CELL).y + .6; bool next = y > o.z && (deep > -CELL || l > y || r > y); if (!next) discard_fragment(); return float4(INK, 1) * .13; }        // a faint step around it, for white windows
-  const float bayer[16] = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5}; int bx = int(c.x + 4000) & 3, by = int(c.y + 4000) & 3; float t = y < o.z + .6 * CELL ? 2 : min(.52, (deep - CELL) / 17); return float4(shade((bayer[by * 4 + bx] + .5) / 16 < t ? float3(.735, .845, .96) : WHITE, u), 1);
+  Ledge k = b[in.id]; float2 c = floor(in.q / CELL); float4 o = outline(h, k, (c.x + .5) * CELL); if (o.x < .12 || shown(h, k, in.q.x) < .5 * k.opacity) discard_fragment(); float y = (c.y + .5) * CELL, deep = o.y + .6 - y; bool in0 = deep > 0 && y > o.z - .6 * CELL;
+  if (!in0) { float l = outline(h, k, (c.x - .5) * CELL).y + .6, r = outline(h, k, (c.x + 1.5) * CELL).y + .6; bool next = y > o.z && (deep > -CELL || l > y || r > y); if (!next) discard_fragment(); return float4(INK, 1) * .13 * k.opacity; }        // a faint step around it, for white windows
+  const float bayer[16] = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5}; int bx = int(c.x + 4000) & 3, by = int(c.y + 4000) & 3; float t = y < o.z + .6 * CELL ? 2 : min(.52, (deep - CELL) / 17); return float4(shade((bayer[by * 4 + bx] + .5) / 16 < t ? float3(.735, .845, .96) : WHITE, u), 1) * k.opacity;
 }
 
 // Realistic: seen from the front, a bank is a cushion with light on it.

@@ -7,7 +7,11 @@ import simd
 
 // The same layouts as in Shaders.metal.
 struct Spot { var p = V2(), e = V2(), half = V2(1, 1), angle: Float = 0, alpha: Float = 1, tone: Float = 1, tile: Float = -1, soft: Float = 0.4, glow: Float = 0 }      // tile: -1 a dot, -2 water, others a picture
-struct Ledge { var origin = V2(), width: Float = 0, radius: Float = 0, first: UInt32 = 0, count: UInt32 = 0, top: Float = 0, seed: Float = 0, lean: Float = 0, slip: Float = 0, low: Float = 0, pad: Float = 0 }
+struct Ledge {
+    var origin = V2(), width: Float = 0, radius: Float = 0, first: UInt32 = 0, count: UInt32 = 0, top: Float = 0, seed: Float = 0, lean: Float = 0, slip: Float = 0, low: Float = 0
+    // A piece of the original surface, turning with its lump. An empty span draws the whole ledge.
+    var opacity: Float = 1, span = V2(), axis = V2(1, 0)
+}
 struct Column { var a = SIMD4<Float>(), b = SIMD4<Float>() }                                    // depth, overhang, how visible, height of the ledge; density
 struct Stem { var a = V2(), b = V2(), w: Float = 0, alpha: Float = 0, rank: Float = 0, pad: Float = 0 }
 struct Cone { var p = V2(), d = V2(), w: Float = 1, seed: Float = 0, hide: Float = 1, pad: Float = 0 }

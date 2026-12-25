@@ -67,8 +67,98 @@ import simd
     static func main() {
         Settings.shared.snowing = true; Settings.shared.onDock = true; Settings.shared.onWindows = true; Settings.shared.pointer = true; Settings.shared.breeze = .light; Settings.shared.amount = .natural; Settings.shared.depth = .middle
         let part = opt("part") ?? "all"; func want(_ s: String) -> Bool { part == "all" || part == s }
+        if want("closing") { closing() }
         if want("shore") { shore() }; if want("sky") { sky() }; if want("life") { life() }; if want("snowfall") { snowfall() }; if want("depths") { depths() }; if want("hurried") { hurried() }; if want("things") { things() }; if want("dragged") { dragged() }; if want("wild") { wild() }; if want("displays") { displays() }; if want("seams") { seams() }; if want("returns") { returns() }
         exit(bad == 0 ? 0 : 1)
+    }
+
+    /// A closing window is still in the on-screen list while it fades. The last one used to be
+    /// mistaken for a change of Space, and the first one waited for the window number to go away.
+    static func closing() {
+        let pref = Settings.shared, previous = (pref.look, pref.breeze)
+        defer { (pref.look, pref.breeze) = previous; Scene.forget() }
+        pref.breeze = .calm
+        func deskWithSnow(_ count: Int, overlapping: Bool = false) -> Run {
+            let r = Run(Climate(T: -5, R: 0, clear: 0))
+            r.p.windows = Array(wins(desk).prefix(count))
+            if overlapping { r.p.windows[1] = Win(id: 101, rect: desk[1].offsetBy(dx: 0, dy: -105), layer: 0) }
+            r.s.falling = false; r.go(1.2)
+            for w in r.p.windows {
+                let d = r.s.banks[w.id]!
+                for i in d.h.indices { d.h[i] = 8 + sin(Float(i) / 17); d.bond[i] = 0.4 }
+                d.mark()
+            }
+            return r
+        }
+        func inFlight(_ s: Scene) -> Float {
+            s.lumps.reduce(0) { $0 + $1.load * $1.grains.reduce(0) { $0 + $1.r * $1.r * 2.4 } } + s.dust.reduce(0) { $0 + $1.area }
+        }
+        let r = deskWithSnow(2)
+        for id in [100, 101] {
+            r.p.windows[0].alpha = 0.42; r.go(1 / 60)
+            let had = r.snow(id), before = inFlight(r.s)
+            r.p.windows[0].alpha = 0.25; r.go(1 / 60)
+            let bits = r.s.lumps.filter { $0.skip == id }
+            check("closing \(id): moves on the first dim frame", r.s.banks[id] == nil && had > 1000 &&
+                  !bits.isEmpty && bits.allSatisfy { $0.wait == 0 && $0.v.y > 0 }, "\(bits.count) pieces")
+            check("closing \(id): all its snow in flight once", abs(inFlight(r.s) - before - had) < 0.01 * had)
+            r.go(0.2); r.p.windows.removeFirst(); r.go(1.2)
+            let next = id == 100 ? 101 : Bank.dock
+            check("closing \(id): snow reaches the next ledge", (r.s.banks[next]?.got ?? 0) > 0.25 * had)
+        }
+        // Remove the last source of fresh windblown powder before checking for stranded pieces.
+        r.p.dock = nil; r.go(8)
+        check("closing: no suspended snow", r.s.lumps.isEmpty && r.s.dust.isEmpty && r.s.pictures([]).front.banks.isEmpty)
+        Scene.forget()
+
+        let q = deskWithSnow(1), window = q.p.windows, bank = q.s.banks[100]!
+        q.p.offscreen = [100]; q.p.windows = []; q.go(0.3)
+        q.p.offscreen = []; q.p.windows = window; q.go(1 / 60)
+        check("another Space: the last window brings its bank back", q.s.banks[100] === bank && inFlight(q.s) == 0)
+        q.p.windows = []; q.go(1 / 60)
+        check("closing without a fade: no wait either", q.s.banks[100] == nil && !q.s.lumps.isEmpty &&
+              q.s.lumps.allSatisfy { $0.wait == 0 && $0.v.y > 0 })
+
+        let both = deskWithSnow(2)
+        for i in both.p.windows.indices { both.p.windows[i].alpha = 0.18 }
+        both.go(1 / 60)
+        let pair = both.s.pictures([]).front
+        check("closing together: two distinct falling surfaces", Set(pair.banks.map(\.first)).count == 2 &&
+              Set(both.s.lumps.map(\.skip)) == [100, 101] && both.s.banks.count == 1)
+
+        let hidden = deskWithSnow(2, overlapping: true)
+        let rear = hidden.s.banks[101]!
+        for i in rear.h.indices { rear.h[i] = 0.5 }
+        hidden.p.windows[1].alpha = 0.2; hidden.go(1 / 60)
+        let exposed = hidden.s.pictures([]).front.banks
+        check("closing behind a window: only the exposed thin ends fall", !exposed.isEmpty &&
+              exposed.allSatisfy { $0.span.y <= 90 || $0.span.x >= 510 })
+
+        // One snapshot per window, with original grain, lighting, cutouts and strata. Switch
+        // looks in flight too: the lines buffer must match the columns even on the last window.
+        for fps in [30, 60] {
+            let a = deskWithSnow(1), s = a.s, d = s.banks[100]!, step = 1 / Float(fps)
+            d.wet = 0.3; d.slip = 7; d.lip[8] = 1; d.crust[22] = 0.7; d.sink[30] = 1
+            var source = Drawing(); s.shelf(d).draw(into: &source, strata: true)
+            a.p.windows[0].alpha = 0.2
+            func advance() { s.step(step, a.t); a.t += Double(step) }
+            advance()
+            for look in Look.allCases {
+                pref.look = look
+                let p = s.pictures(s.banks.values.map(s.shelf)).front
+                let same = p.columns.elementsEqual(source.columns) { $0.a == $1.a && $0.b == $1.b }
+                check("closing at \(fps) fps, \(look): original material at lift-off", same &&
+                      p.banks.count > 1 && p.banks.allSatisfy { $0.first == 0 && $0.seed == d.seed && $0.slip == 7 && $0.opacity == 1 } &&
+                      p.steps.last?.banks == p.banks.count && p.flakes.isEmpty && p.lines == (look.layered ? source.lines : []))
+            }
+            for _ in 1..<(fps / 10) { advance() }
+            let mid = s.pictures([]).front
+            check("closing at \(fps) fps: grains emerge in motion", !mid.flakes.isEmpty && !mid.banks.isEmpty &&
+                  mid.banks.allSatisfy { $0.opacity > 0 && $0.opacity < 1 })
+            for _ in 0..<(fps / 6) { advance() }
+            let after = s.pictures([]).front
+            check("closing at \(fps) fps: no surface left behind", !after.flakes.isEmpty && after.banks.isEmpty && after.columns.isEmpty)
+        }
     }
 
     /// The forecast is right, and a round goes through all the weather there is.

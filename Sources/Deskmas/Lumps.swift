@@ -1,8 +1,27 @@
 // Snow that has lost its hold: lumps that crack and burst, and the powder they leave.
 import simd
 
+/// One immutable copy of the geometry, shared by the pieces of a closing window.
+/// Only the grains carry mass. The surface travels with them until they come apart.
+private final class SnowSurface {
+    let ledge: Ledge, columns: [Column], lines: [SIMD4<Float>]
+    init?(_ shelf: Shelf) {
+        var p = Drawing()
+        shelf.draw(into: &p, strata: true)
+        guard let ledge = p.banks.first else { return nil }
+        self.ledge = ledge; columns = p.columns; lines = p.lines
+    }
+}
+
+private struct Slice {
+    let surface: SnowSurface, span: V2, pivot: V2, lifetime: Float
+    var age: Float = 0
+    var scattered: Float { smooth(0.035, lifetime, age) }
+}
+
 struct Grain { var o: V2, r: Float, tone: Float }
 struct Lump { var p = V2(), v = V2(), a: Float = 0, w: Float = 0, grains: [Grain] = [], load: Float = 1, crack: Float = 1, skip = 0, r: Float = 6, wait: Float = 0, loose: Float = 0            // loose: how fast powder still comes off it
+    fileprivate var slice: Slice?
     /// Move the grains so that the lump turns about its middle; returns where the middle was.
     mutating func centre() -> V2 { var c = V2(); for g in grains { c += g.o }; c /= Float(max(1, grains.count)); for i in grains.indices { grains[i].o -= c }; r = grains.map { length($0.o) + $0.r }.max() ?? 0; return c }
 }
@@ -11,35 +30,55 @@ struct Dust { var p = V2(), v = V2(), size: Float = 1, fall: Float = 90, tau: Fl
 extension Scene {
     /// The bank, or a part of it, loses its hold and comes apart into lumps that keep the speed they had. Snow that has knitted together breaks into larger pieces.
     /// A weak jolt takes the loose top here and there, and a part ends in a slope: what stays behind never has an upright cut.
-    func release(_ l: Shelf, _ v: V2, share: Float = 1, late: Float = 0, part: Range<Int>? = nil, leave: Float = 0, back: Bool = false) {
+    func release(_ l: Shelf, _ v: V2, share: Float = 1, late: Float = 0, part: Range<Int>? = nil, leave: Float = 0, back: Bool = false, closing: Bool = false) {
+        let surface = closing ? SnowSurface(l) : nil
         if share > 0.3 { let i = (part ?? 0..<l.d.h.count), m = l.d.h[i].reduce(0, +) * 2; sound(m > 900 && part == nil ? .thump : .slide, l.x((i.lowerBound + i.upperBound) / 2), smooth(60, 3600, m) * min(1, share)) }
         let d = l.d, n = d.h.count, all = part ?? 0..<n; d.awake = max(d.awake, part == nil ? 1 : 0.1); if part == nil { snap(l, v, share) }
-        let salt = Double.random(in: 0...900), rim = Float(min(9, all.count / 4)), h = d.h
+        let salt = Double.random(in: 0...900), rim = Float(min(9, all.count / 4)), h = d.h, sink = closing ? d.sink : []
         func gone(_ i: Int) -> Float { part != nil ? smooth(-1, rim, min(Float(i - all.lowerBound), Float(all.upperBound - 1 - i))) : share >= 1 ? 1 : smooth(0.62, 0.05, 0.5 + 0.5 * Float(noise(Double(i) / 26 + salt, 3) + 0.4 * noise(Double(i) / 9 + salt, 4)) + 0.62 - 1.24 * share) }
         let keep = all.map { i in max(h[i] * (1 - gone(i)), min(h[i], leave * Float(1 + 0.5 * noise(Double(i) / 3.7, d.id &+ 91)))) }
         let from = rnd(Float(all.lowerBound), Float(all.upperBound)), run = length(v) > 300 ? Float.infinity : 1300, r0: Float = 1.75, size = 1.35 - pref.feel.fine      // it starts somewhere and runs along the bank
         var i = all.lowerBound
         while i < all.upperBound {
-            let k = min(all.upperBound - i, Int(4 + (9 + 24 * d.bond[i]) * size * pow(rnd(0, 1), 2.0))); defer { i += k }
-            let p = i..<(i + k), o = i - all.lowerBound, a = l.x(i), b = l.x(i + k - 1) + 2, top = (0..<k).map { h[i + $0] - keep[o + $0] }.max()!; guard top > 0.7 else { continue }
+            var k = min(all.upperBound - i, Int(4 + (9 + 24 * d.bond[i]) * size * pow(rnd(0, 1), 2.0)))
+            if closing, let edge = (i..<(i + k)).first(where: { d.open[$0] != d.open[i] }) { k = edge - i }
+            defer { i += k }
+            let p = i..<(i + k), o = i - all.lowerBound, a = l.x(i), b = l.x(i + k - 1) + 2, top = (0..<k).map { h[i + $0] - keep[o + $0] }.max()!; guard top > (closing ? 0.15 : 0.7) else { continue }
             let foot = d.base[p].max()!, there = d.clear(p) { keep[$0 - all.lowerBound] }, high = h[p].max()!
             if d.open[p].count(where: { $0 }) * 2 > k {                                                   // what lies behind another window just goes
-                var L = Lump(); L.skip = back ? 0 : d.id; L.wait = late + abs(Float(i) - from) / run + rnd(0, run.isInfinite ? 0.02 : 0.09)
+                var L = Lump(); L.skip = back ? 0 : d.id
+                if !closing { L.wait = late + abs(Float(i) - from) / run + rnd(0, run.isInfinite ? 0.02 : 0.09) }
                 var y: Float = 0, row = 0
                 while y < high {
                     var x = a + (row % 2 == 0 ? 0 : r0 * 0.8)
                     while x < b { let c = max(0, min(k - 1, Int((x - a) / max(1, b - a) * Float(k)))), H = h[i + c], ragged = Float(noise(Double(i) * 3.1 + Double(y) / 2.6, 5)) * 5
-                        if y < H, y >= keep[o + c] - 0.6, min(x - a, b - x) > ragged - 1, rnd(0, 1) > 0.05 { L.grains.append(Grain(o: [x + rnd(-1.1, 1.1), l.o.y - foot - y - r0 * 0.6 + rnd(-0.7, 0.7)], r: r0 * rnd(0.62, 1.5), tone: min(1, 0.42 + 0.62 * y / max(3, H)))) }
+                        if y < H, y >= keep[o + c] - 0.6, min(x - a, b - x) > ragged - 1, rnd(0, 1) > 0.05 {
+                            let base = l.o.y - foot + (closing ? sink[i + c] : 0)
+                            let point = V2(x + rnd(-1.1, 1.1), base - y - r0 * 0.6 + rnd(-0.7, 0.7))
+                            let radius = r0 * rnd(0.62, 1.5)
+                            L.grains.append(Grain(o: point, r: closing ? min(radius, max(0.35, H * 0.5)) : radius, tone: min(1, 0.42 + 0.62 * y / max(3, H))))
+                        }
                         x += r0 * 1.62 }
                     y += r0 * 1.45; row += 1 }
-                L.load = there / max(1, L.grains.reduce(0) { $0 + $1.r * $1.r * 2.4 })                       // the grains carry exactly the snow that lay there
-                if L.grains.isEmpty { crumble([(a + b) / 2, l.o.y - foot - 1], there, v, d.id) } else { launch(&L, .zero, v) }
+                if surface != nil, L.grains.isEmpty {
+                    L.grains.append(Grain(o: [(a + b) / 2, l.o.y - foot - high / 2], r: min(r0, (there / 2.4).squareRoot()), tone: 0.7))
+                }
+                if L.grains.isEmpty { crumble([(a + b) / 2, l.o.y - foot - 1], there, v, d.id) }
+                else {
+                    L.load = there / L.grains.reduce(0) { $0 + $1.r * $1.r * 2.4 }
+                    launch(&L, .zero, v, surface: surface, span: [a - l.o.x, b - l.o.x])
+                }
             }
         }
     }
-    private func launch(_ L: inout Lump, _ o: V2, _ v: V2) {
+    private func launch(_ L: inout Lump, _ o: V2, _ v: V2, surface: SnowSurface? = nil, span: V2 = .zero) {
         guard !L.grains.isEmpty else { return }
-        L.p = o + L.centre(); L.v = v + [rnd(-14, 14), rnd(-16, 6)]; L.w = rnd(-3.2, 3.2); L.crack = rnd(0.04, 0.55); L.loose = pref.feel.fine * 9
+        L.p = o + L.centre(); L.w = rnd(-3.2, 3.2); L.crack = rnd(0.04, 0.55); L.loose = pref.feel.fine * 9
+        if let surface {
+            // Let some pieces lead by a fraction of a frame, without leaving any of them suspended.
+            L.v = v + [rnd(-8, 8), rnd(-10, 30)]
+            L.slice = Slice(surface: surface, span: span, pivot: L.p - surface.ledge.origin, lifetime: rnd(0.12, 0.18))
+        } else { L.v = v + [rnd(-14, 14), rnd(-16, 6)] }
         if lumps.count < 400 { lumps.append(L) } else { for g in L.grains { puff(L.p + g.o, L.v, g.r, area: g.r * g.r * 2.4 * L.load) } }
     }
     /// A given amount of snow falls from one place: part of it as powder, the rest as a small lump. `size`: how wide and tall it was where it hung.
@@ -77,15 +116,19 @@ extension Scene {
         for var L in lumps {
             if L.wait > 0 { L.wait -= dt; next.append(L); continue }
             let y0 = L.p.y, rel = L.v - air.wind(L.p), V = length(rel), end = 250 + 33 * L.r
-            L.v = L.v - rel + rel / (1 + dt * gravity * V / (end * end)) + V2(0, gravity * dt); L.p += L.v * dt; L.a += L.w * dt; L.w += rnd(-9, 9) * dt * V / 200; L.crack -= dt
+            L.v = L.v - rel + rel / (1 + dt * gravity * V / (end * end)) + V2(0, gravity * dt); L.p += L.v * dt
+            // Gravity acts at once. Neighbours resist turning and shedding grains until the surface parts.
+            if var slice = L.slice { slice.age += dt; L.slice = slice.age < slice.lifetime ? slice : nil }
+            let free = L.slice?.scattered ?? 1
+            L.a += L.w * dt * (0.4 + 0.6 * free); L.w += rnd(-9, 9) * dt * V / 200; L.crack -= dt
             if !calmed { air.push(L.p, L.v, radius: 22, min(0.4, Float(L.grains.count) / 90)) }
-            if L.crack < 0, L.grains.count > 9 {
+            if L.slice == nil, L.crack < 0, L.grains.count > 9 {
                 let a = rnd(0, 6.28), n = V2(cos(a), sin(a))
                 for half in [L.grains.filter { dot($0.o, n) > 0 }, L.grains.filter { dot($0.o, n) <= 0 }] where !half.isEmpty {
                     var q = L; q.grains = half; let s = turned(q.centre(), L.a); q.p += s; q.v += s * rnd(1.5, 6); q.w += rnd(-2.5, 2.5); q.crack = rnd(0.12, 0.7); next.append(q) }
                 continue
             }
-            let rate = dt * (0.25 + (V / 330) * (V / 330) * 1.5 + L.loose), core = L.r * 0.45 * (1 - 0.7 * pref.feel.fine); L.loose *= max(0, 1 - 4 * dt)
+            let rate = dt * (0.25 + (V / 330) * (V / 330) * 1.5 + L.loose) * free, core = L.r * 0.45 * (1 - 0.7 * pref.feel.fine); L.loose *= max(0, 1 - 4 * dt)
             L.grains.removeAll { g in guard length(g.o) > core, rnd(0, 1) < rate else { return false }; puff(L.p + turned(g.o, L.a), L.v * 0.75, g.r, area: g.r * g.r * 2.4 * L.load); return true }
             if L.p.y > H + 30 + rim { below += L.load * L.grains.reduce(0) { $0 + $1.r * $1.r * 2.4 }; continue }; if L.grains.isEmpty { continue }
             var hit = false
@@ -123,13 +166,31 @@ extension Scene {
     private func sift(_ g: Dust, _ ledges: [Shelf]) {
         if rnd(0, 1) > 0.2, let (l, s) = ledges.lazy.compactMap({ l in l.top(g.p.x).map { (l, $0) } }).first(where: { $0.1.y > g.p.y }) { l.d.settle(Float(s.column) * 2, g.area) } else { faded += g.area } }
 
-    func drawPieces() -> [Spot] {
-        var B: [Spot] = []
-        for L in lumps { for g in L.grains.sorted(by: { $0.tone < $1.tone }) { let q = turned(g.o, L.a), r = g.r * 1.42; B.append(Spot(p: L.p + q, e: L.v * 0.0011, half: [r, r], angle: g.r * 40, tone: max(0.25, min(1, 0.70 - q.y / max(4, L.r) * 0.42)), soft: 0.5)) } }
+    func drawPieces(into p: inout Drawing) {
+        var B: [Spot] = [], offsets: [ObjectIdentifier: UInt32] = [:]
+        for L in lumps {
+            let alpha = L.slice?.scattered ?? 1
+            if let slice = L.slice {
+                let s = slice.surface, key = ObjectIdentifier(s)
+                var ledge = s.ledge
+                if let first = offsets[key] { ledge.first = first }
+                else {
+                    ledge.first = UInt32(p.columns.count); offsets[key] = ledge.first
+                    p.columns += s.columns
+                    if pref.look.layered { p.lines += s.lines }
+                }
+                ledge.origin = L.p - turned(slice.pivot, L.a)
+                ledge.axis = [cos(L.a), sin(L.a)]; ledge.span = slice.span; ledge.opacity = 1 - alpha
+                p.banks.append(ledge)
+            }
+            if alpha == 0 { continue }
+            for g in L.grains.sorted(by: { $0.tone < $1.tone }) { let q = turned(g.o, L.a), r = g.r * 1.42; B.append(Spot(p: L.p + q, e: L.v * 0.0011, half: [r, r], angle: g.r * 40, alpha: alpha, tone: max(0.25, min(1, 0.70 - q.y / max(4, L.r) * 0.42)), soft: 0.5)) }
+        }
+        if !offsets.isEmpty { p.steps.append(.init(homes: p.homes.count, stems: p.stems.count, banks: p.banks.count)) }
         for g in dust { if g.haze { let r = g.size + (2.4 - min(2.4, g.life)) * 4; B.append(Spot(p: g.p, half: [r, r], alpha: min(1, g.life * 1.2) * 0.075 / r.squareRoot(), soft: 1)); continue }
             B.append(Spot(p: g.p, e: g.v * 0.0034, half: [g.size, g.size], angle: g.size * 50, alpha: min(1, g.life * 1.6) * 0.92, tone: g.tone, soft: 0.45)) }
         for r in rests { guard r.bank != Bank.dock, let d = banks[r.bank] else { continue }; let o = place(d) + ahead(d), c = d.column(r.x); if d.h[c] < 0.4 || abs(d.u[c]) > 4 || d.seen[c] < 0.5 { continue }      // just landed: still a flake, soon part of the snow
             var s = r.spot; s.p = [o.x + r.x, o.y - d.h[c] + sag(d, r.x) * 0.6]; s.e = .zero; s.alpha = max(0, 1 - r.age / 1.6) * 0.9; s.tone = 1; B.append(s) }
-        return B
+        p.flakes += B
     }
 }
